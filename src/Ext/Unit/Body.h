@@ -22,6 +22,7 @@ public:
 	// if the unit marks cell occupation flags, this is set to whether it uses the "high" occupation members
 	OptionalStruct<bool, true> AltOccupation {};
 
+	CDTimerClass MultiWeaponTurretResetTimer {};
 #pragma endregion
 
 public:
@@ -40,19 +41,24 @@ public:
 	virtual void LoadFromStream(PhobosStreamReader& Stm) override
 	{
 		this->FootExtData::LoadFromStream(Stm);
-		Stm.Process(this->AltOccupation);
-		Stm.Process(this->SimpleDeployerAnimationTimer);
-		Stm.Process(this->UnitAutoDeployTimer);
-		Stm.Process(this->Convert_Deploy_Delay);
+		Stm.Process(this->AltOccupation)
+		.Process(this->SimpleDeployerAnimationTimer)
+		.Process(this->UnitAutoDeployTimer)
+		.Process(this->Convert_Deploy_Delay)
+		.Process(this->MultiWeaponTurretResetTimer)
+			
+			;
 	}
 
 	virtual void SaveToStream(PhobosStreamWriter& Stm) override
 	{
 		const_cast<UnitExtData*>(this)->FootExtData::SaveToStream(Stm);
-		Stm.Process(this->AltOccupation);
-		Stm.Process(this->SimpleDeployerAnimationTimer);
-		Stm.Process(this->UnitAutoDeployTimer);
-		Stm.Process(this->Convert_Deploy_Delay);
+		Stm.Process(this->AltOccupation)
+		.Process(this->SimpleDeployerAnimationTimer)
+		.Process(this->UnitAutoDeployTimer)
+		.Process(this->Convert_Deploy_Delay)
+		.Process(this->MultiWeaponTurretResetTimer)
+		;
 	}
 
 	virtual AbstractType WhatIam() const { return base_type::AbsID; }
@@ -114,6 +120,8 @@ public:
 
 	void _SetOccupyBit(CoordStruct* pCrd);
 	void _ClearOccupyBit(CoordStruct* pCrd);
+
+	void _RemoveGunner(FootClass* gunner);
 
 	void _Detach(AbstractClass* target, bool all);
 	DamageState _Take_Damage(int* damage, int distance, WarheadTypeClass* warhead, TechnoClass* source, bool ignoreDefenses, bool PreventsPassengerEscape, HouseClass* sourceHouse);

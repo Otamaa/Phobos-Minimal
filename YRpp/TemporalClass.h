@@ -49,6 +49,13 @@ public:
 	void Detach()
 		{ JMP_THIS(0x71ADE0); }
 
+	void TransferTo(TechnoClass* pNewOwner, TemporalClass* pForwardTemporal);
+
+	void CheckAndLetGoTarget() {
+		if (this->Target)
+			this->LetGo();
+	}
+
 	//Constructor
 	TemporalClass(TechnoClass* pOwnerUnit) noexcept
 		: TemporalClass(noinit_t())

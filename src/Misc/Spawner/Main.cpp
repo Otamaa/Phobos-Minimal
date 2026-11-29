@@ -1683,3 +1683,18 @@ ASMJIT_PATCH(0x65F57F, BriefingDialog_Mission_ININame, 0x6)
 
 	return 0;
 }
+
+// Loading a multiplayer save starts at full progress, so SessionClass's progress callback sends
+// every update as a guaranteed message, then waits up to four seconds each time for the global send
+// queue to drain to five. Whoever starts loading first sends before the others are listening, and
+// the others stop acknowledging global messages once they reach the frame sync, so the first player
+// stalls on every callback - 10 to 20 seconds - while everyone else waits. The messages only drive
+// the loading bars and stay queued; the frame sync is what holds the start, so skip the wait.
+DEFINE_HOOK(0x69B01A, SessionClass_Callback_NoProgressWaitOnLoad, 0x5)
+{
+	enum { SkipWait = 0x69B148 };
+
+	return SpawnerMain::GameConfigs::m_Ptr.LoadSaveGame
+		? SkipWait
+		: 0;
+}

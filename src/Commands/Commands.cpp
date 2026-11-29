@@ -112,7 +112,12 @@ static bool  EnableLargeAddressSpace(DWORD dwProcessId)
 	return 0;
 }
 
+#include <Ext/Abstract/Body.h>
+
 void __fastcall Game_Init_Commands_Wrapper() {
+
+	EnableLargeAddressSpace(GetCurrentProcessId());
+
 	Make<ManualReloadAmmoCommandClass>();
 
 #pragma region Information
@@ -209,7 +214,8 @@ void __fastcall Game_Init_Commands_Wrapper() {
 
 	CommandClass::InitCommand();
 
-	EnableLargeAddressSpace(GetCurrentProcessId());
+	//const bool _testResutl = EntityStoreTests::RunAll();
+	//Debug::Log("Test %d" , _testResutl);
 }
 
 DEFINE_FUNCTION_JUMP(CALL , 0x52CAE4, Game_Init_Commands_Wrapper)

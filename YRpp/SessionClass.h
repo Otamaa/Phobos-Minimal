@@ -203,6 +203,8 @@ public:
 	void CallWaitString() 
 		{ JMP_THIS(0x6977C0); }
 
+	void FreeScenarioDescriptions() { JMP_THIS(0x69A1F0); }
+
 	// Is the given house (or the local player, when null) the game's master/host?
 	// Reads MasterPlayerID, falling back to MasterPlayerName, then to the first
 	// non-defeated human house.

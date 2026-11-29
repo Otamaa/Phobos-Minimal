@@ -759,6 +759,13 @@ void TechnoClass::DetechMyTemporal() const
 			pTemporal->LetGo();
 }
 
+void TemporalClass::TransferTo(TechnoClass* pNewTechno , TemporalClass* pForwardTemporal)
+{
+	auto pOldOwner = this->Owner;
+	pNewTechno->TemporalImUsing = this;
+	pOldOwner->TemporalImUsing->Owner = pNewTechno;
+	pOldOwner->TemporalImUsing = pForwardTemporal;
+}
 /*
 MissionControlClass* TechnoClass::GetCurrentMissionControl() const
 {

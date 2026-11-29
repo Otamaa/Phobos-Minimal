@@ -75,3 +75,9 @@ DEFINE_FUNCTION_JUMP(CALL, 0x6880D2	, FakeSessionClass::_Game_GetLinkedColor);
 DEFINE_FUNCTION_JUMP(CALL, 0x6881D3	, FakeSessionClass::_Game_GetLinkedColor);
 DEFINE_FUNCTION_JUMP(CALL, 0x6DE0D9	, FakeSessionClass::_Game_GetLinkedColor);
 DEFINE_FUNCTION_JUMP(CALL, 0x6E0D95	, FakeSessionClass::_Game_GetLinkedColor);
+
+void FakeSessionClass::_FreeScenarioDescriptions()
+{
+	this->FreeScenarioDescriptions();
+	Game::DestroyGameObjectVectors();
+}

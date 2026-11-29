@@ -753,3 +753,96 @@ HRESULT __stdcall FakeUnitClass::__Save(IStream* pStm, BOOL fClearDirty)
 	return hr;
 }
 DEFINE_FUNCTION_JUMP(VTABLE, 0x7F5C88, FakeUnitClass::__Save)
+
+ASMJIT_PATCH(0x735780, UnitClass_DTOR_ReleaseGunnerTemporalAlias, 0x6)
+{
+	GET(FakeUnitClass*, pUnit, ECX);
+
+	auto const pExt = pUnit->_GetExtData();
+
+	// Avoid double deletion when Ares' slot aliases the active controller.
+	if (pUnit->TemporalImUsing && pExt->MyOriginalTemporal == pUnit->TemporalImUsing)
+		pExt->MyOriginalTemporal = nullptr;
+
+	return 0;
+}
+
+void FakeUnitClass::_RemoveGunner(FootClass* gunner)
+{
+	if (gunner) {
+
+		auto const pExt = this->_GetExtData();
+
+		//ASMJIT_PATCH(0x7464F4, UnitClass_RemoveGunner_KeepVehicleTemporal_Gunner, 0x6)
+		if (this->Type->Gunner && pExt->MyOriginalTemporal) {
+			if (!(this->TemporalImUsing && this->TemporalImUsing != pExt->MyOriginalTemporal)) {
+				auto const pTemporal = std::exchange(pExt->MyOriginalTemporal, nullptr);
+
+				this->TemporalImUsing = pTemporal;
+
+				// Vanilla's skipped LetGo would leave this controller attached.
+				if (pTemporal->Target)
+					pTemporal->LetGo();
+
+				this->SwitchTurretWeapon(0);
+				return;
+			}
+		}
+
+		if (auto& temporal = this->TemporalImUsing) {
+
+			if (temporal->Owner != this)
+				Debug::FatalErrorAndExit("Unit %s has missmatch temporal(%x - Owner %s)\n", this->Type->ID, temporal, temporal->Owner->GetTechnoType()->ID);
+
+			temporal->TransferTo(gunner,
+			//ASMJIT_PATCH(0x74653C, UnitClass_RemoveGunner_ForwardOriginalTemporal, 0xA)
+			std::exchange(pExt->MyOriginalTemporal, nullptr));
+
+			if (auto pGunnerTemporal = gunner->TemporalImUsing) {
+				pGunnerTemporal->CheckAndLetGoTarget();
+			}
+
+			if (this->RearmTimer.GetTimeLeft() > 0) {
+				++gunner->CurrentBurstIndex;
+				gunner->RearmTimer.Start(gunner->GetROF(0));
+			}
+		}
+	}
+
+	this->SwitchTurretWeapon(0);
+}
+
+DEFINE_FUNCTION_JUMP(VTABLE, 0x7F6148, FakeUnitClass::_RemoveGunner)
+DEFINE_FUNCTION_JUMP(LJMP, 0x7464E0, FakeUnitClass::_RemoveGunner)
+
+#include <BulletClass.h>
+
+ASMJIT_PATCH(0x4694B4, BulletClass_Detonate_CheckTemporalController, 0x6)
+{
+	enum { SkipTemporalFire = 0x4694C6 };
+
+	GET(BulletClass*, pBullet, ESI);
+
+	auto const pFirer = pBullet->Owner;
+
+	if (pFirer->TemporalImUsing)
+		return 0;
+
+	GET(TechnoClass*, pTarget, EDI);
+	if (!pTarget || pTarget == pFirer)
+		return SkipTemporalFire;
+
+	auto const pUnit = cast_to<UnitClass*>(pFirer);
+
+	if (!pUnit || !pUnit->Type->Gunner || pUnit->CurrentTurretNumber)
+		return SkipTemporalFire;
+
+	auto const pExt = TechnoExtContainer::Instance.Find(pUnit);
+
+	auto const pTemporal = pExt->MyOriginalTemporal;
+	if (!pTemporal || pTemporal->Owner != pUnit)
+		return SkipTemporalFire;
+
+	pUnit->TemporalImUsing = pTemporal;
+	return 0; // Replay the native Fire call.
+}

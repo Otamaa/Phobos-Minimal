@@ -423,6 +423,7 @@ void TechnoExtData::Serialize(T& Stm)
 	debugProcess(this->HasDeployConvertedInCurrentSequence, "HasDeployConvertedInCurrentSequence");
 	debugProcess(this->HasDeployConverted, "HasDeployConverted");
 	debugProcess(this->HasUndeployConverted, "HasUndeployConverted");
+	debugProcess(this->HasFiredDeathWeapon, "HasFiredDeathWeapon");
 	debugProcess(this->PrismRelay, "PrismRelay");
 	debugProcess(this->PrismRelayCooldown, "PrismRelayCooldown");
 	debugProcess(this->PrismRelayBurstChainBuilt, "PrismRelayBurstChainBuilt");

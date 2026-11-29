@@ -22,8 +22,39 @@ bool UnitTypeExtData::LoadFromINI(CCINIClass * pINI, bool parseFailAddr)
 	this->Crush_SelfUncloak.Read(exINI, pSection, "Crush.SelfUncloak");
 	this->AttackTarget_WaitForTurreReset.Read(exINI, pSection, "AttackTarget.WaitForTurreReset");
 
+	// MultiWeapon stuff
+	if (this->MultiWeapon.Get())
+	{
+		this->MultiWeapon_ChangeTurret.Read(exINI, pSection, "MultiWeapon.ChangeTurret");
+		this->MultiWeapon_TurretResetDelay.Read(exINI, pSection, "MultiWeapon.TurretResetDelay");
+		this->MultiWeapon_IdleTurretIndex.Read(exINI, pSection, "MultiWeapon.IdleTurretIndex");
+		int const weaponCount = pThis->WeaponCount;
+		this->MultiWeapon_TurretIndices.resize(weaponCount, -1);
+		std::string _wpIdx = "WeaponTurretIndex";
+
+		for (auto i = 0; i < weaponCount; ++i) {
+
+			Nullable<int> turretIndex = Nullable<int>()(exINI,
+				pSection, 
+				(_wpIdx + std::to_string(i + 1)).c_str(), false);
+
+			if (turretIndex.isset() && turretIndex.Fetch() >= 0)
+				this->MultiWeapon_TurretIndices[i] = turretIndex.Fetch();
+		}
+	}
 	return true;
 }
+
+int UnitTypeExtData::GetMultiWeaponTurretIndex(int weaponIndex)
+{
+	if (weaponIndex >= static_cast<int>(this->MultiWeapon_TurretIndices.size()) || weaponIndex < 0)
+		return -1;
+
+	int const index = this->MultiWeapon_TurretIndices[weaponIndex];
+
+	return index < 0 ? weaponIndex : index;
+}
+
 
 template<typename T>
 void UnitTypeExtData::Serialize(T& Stm)
@@ -36,6 +67,11 @@ void UnitTypeExtData::Serialize(T& Stm)
 		.Process(this->TheaterImage)
 		.Process(this->Crush_SelfUncloak)
 		.Process(this->AttackTarget_WaitForTurreReset)
+
+		.Process(this->MultiWeapon_ChangeTurret)
+		.Process(this->MultiWeapon_TurretResetDelay)
+		.Process(this->MultiWeapon_IdleTurretIndex)
+		.Process(this->MultiWeapon_TurretIndices)
 		;
 }
 

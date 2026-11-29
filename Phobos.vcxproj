@@ -618,6 +618,7 @@
     <ClInclude Include="src\Commands\ToggleObserverUI.h" />
     <ClInclude Include="src\Commands\ToggleSuperTimers.h" />
     <ClInclude Include="src\Commands\ZoomCommands.h" />
+    <ClInclude Include="src\Ext\Abstract\Body.h" />
     <ClInclude Include="src\Ext\AStar\Body.h" />
     <ClInclude Include="src\Ext\BitFont\Body.h" />
     <ClInclude Include="src\Ext\BitText\Body.h" />
@@ -1036,6 +1037,7 @@
     <ClInclude Include="src\res\Phobos.Resource.h" />
     <ClInclude Include="src\res\Reshade.Resource.h" />
     <ClInclude Include="src\Utilities\Anchor.h" />
+    <ClInclude Include="src\Utilities\Arc.h" />
     <ClInclude Include="src\Utilities\BuildingBrackedPositionData.h" />
     <ClInclude Include="src\Utilities\Cast.h" />
     <ClInclude Include="src\Utilities\CompressedStream.h" />
@@ -1060,6 +1062,7 @@
     <ClInclude Include="src\Ext\Tiberium\Body.h" />
     <ClInclude Include="src\Ext\VoxelAnim\Body.h" />
     <ClInclude Include="src\Ext\WeaponType\Body.h" />
+    <ClInclude Include="src\Utilities\Forked.h" />
     <ClInclude Include="src\Utilities\FPStateGuard.h" />
     <ClInclude Include="src\Utilities\GameConfig.h" />
     <ClInclude Include="src\Utilities\GameUniquePointers.h" />
@@ -1107,6 +1110,7 @@
     <ClInclude Include="src\Utilities\Parser.h" />
     <ClInclude Include="src\Utilities\Patch.h" />
     <ClInclude Include="src\New\Entity\TargetingData.h" />
+    <ClInclude Include="src\Utilities\Synced.h" />
     <ClInclude Include="src\Utilities\TargetingFuncs.h" />
     <ClInclude Include="src\Utilities\TargetResult.h" />
     <ClInclude Include="src\Utilities\TechnoTypeConvertData.h" />

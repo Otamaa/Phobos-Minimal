@@ -331,6 +331,7 @@ public:
 
 	bool HasDeployConverted {};
 	bool HasUndeployConverted {};
+	bool HasFiredDeathWeapon {};
 
 	// 33 bools = 33 bytes, add 1 padding byte for 32 (4-byte alignment)
 

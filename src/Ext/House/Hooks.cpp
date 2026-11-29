@@ -731,3 +731,15 @@ ASMJIT_PATCH(0x4F9286, HouseClass_Update_RecheckOwnerBitfield, 0x6)
 	HouseExtData::RecheckOwnerBitfieldForCurrentPlayer();
 	return StartLoop;
 }
+
+ASMJIT_PATCH(0x45033C, BuildingClass_AI_Factory_BuiltAt, 0x7)
+{
+	enum { ReturnFromFunction = 0x4503CA };
+
+	GET(BuildingClass*, pFactoryBuilding, ESI);
+	GET(TechnoTypeClass*, pTechnoType, EDI);
+
+	return TechnoTypeExtData::CanBeBuiltAt
+		(pTechnoType, pFactoryBuilding->Type) ? 
+			0 : ReturnFromFunction;
+}

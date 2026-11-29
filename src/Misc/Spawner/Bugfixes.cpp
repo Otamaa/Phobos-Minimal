@@ -20,6 +20,7 @@
 #include <Utilities/Macro.h>
 #include <Phobos.h>
 #include <Ext/Techno/Body.h>
+#include <Ext/Session/Body.h>
 
 #include <EBolt.h>
 
@@ -662,3 +663,41 @@ ASMJIT_PATCH(0x55DEED, KeyboardProcess_IgnoreLockedEscapeRelease, 0x5)
 
 	return 0;
 }
+
+// Fix crash at 705DEE on exit: Prog_End frees the colour schemes before destroying the
+// remaining objects.
+DEFINE_FUNCTION_JUMP(CALL , 0x6BE21D , FakeSessionClass::_FreeScenarioDescriptions) // Prog_End
+// The call this replaces, now that the vectors are already empty.
+DEFINE_JUMP(LJMP, 0x6BE280, 0x6BE285); // Prog_End
+
+// The sync check is skipped for the first 256 frames of a game, but the game sets that to the current
+// frame + 256. After loading a save from frame F, no desync is detected until frame 2F + 256.
+// Make it 256 frames from the load.
+DEFINE_PATCH(0x647849, 0xB8, 0x00, 0x01, 0x00, 0x00, 0x90);
+
+
+// A player's loading progress as another reports it can only go up. Reports at 100% are sent reliably,
+// the ones before unreliably, so a 99% one that arrives after the 100% (reordered on the way) set the
+// player back to 99% for good: the loading screen waited for it until it timed out and dropped that
+// player, who had gone on into the game with everyone else - a game that split at frame 0.
+// 0x48DAA3 is in Network_Call_Back's NET_PROGRESS_REPORT case, where it loads the reported percent;
+// ESI is the sender's index in Players, as ProgressScreenClass::Init (0x642A60) zeroes them.
+// The scale at +0x48 is a double (0x643C98 loads it with fld qword), not the int YRpp declares.
+#include <ProgressScreenClass.h>
+
+ASMJIT_PATCH(0x48DAA3, NetworkCallBack_ProgressNeverBack, 0x6)
+{
+	enum { Skip = 0x48DAD3 };
+
+	GET(int, index, ESI);
+	const int percent = SessionClass::GlobalReceivePacket->Progress.Percent;
+
+	auto& screen = ProgressScreenClass::Instance();
+	const double scale = screen.MainProgress;
+	if (index >= 0 && index < 8 && scale * 0.01 * percent < screen.PlayerProgresses[index])
+		return Skip;
+
+	return 0;
+}
+
+static_assert(offsetof(ProgressScreenClass, MainProgress) == 0x48, "ClassMember Shifted !");

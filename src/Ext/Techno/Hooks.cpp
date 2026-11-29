@@ -23,6 +23,8 @@
 #include <Ext/CaptureManager/Body.h>
 #include <Ext/Team/Body.h>
 #include <Ext/Event/Body.h>
+#include <Ext/Unit/Body.h>
+#include <Ext/UnitType/Body.h>
 
 #include <Utilities/EnumFunctions.h>
 #include <Utilities/GeneralUtils.h>
@@ -525,12 +527,12 @@ void UpdateSubterraneanHarvester(UnitClass* pThis)
 // Reset the target if beyond weapon range.
 // This was originally in UnitClass::Mission_Move() but because that
 // is only checked every ~15 frames, it can cause responsiveness issues.
-ASMJIT_PATCH(0x736480, UnitClass_AI_KeepTargetOnMove, 0x6)
+ASMJIT_PATCH(0x736480, UnitClass_AI_Additionals, 0x6)
 {
 	GET(UnitClass*, pThis, ESI);
 
 	//auto const pTypeExt = TechnoTypeExtContainer::Instance.Find(pThis->Type);
-	auto const pExt = TechnoExtContainer::Instance.Find(pThis);
+	auto const pExt = UnitExtContainer::Instance.Find(pThis);
 
 	UpdateKeepTargetOnMove(pThis);
 	pExt->DepletedAmmoActions();
@@ -547,6 +549,12 @@ ASMJIT_PATCH(0x736480, UnitClass_AI_KeepTargetOnMove, 0x6)
 
 		pThis->CurrentFiringFrame = animCounter;
 	}
+	
+	auto const pTypeExt = UnitTypeExtContainer::Instance.Find(pThis->Type);
+
+	if (pTypeExt->MultiWeapon_ChangeTurret && pExt->MultiWeaponTurretResetTimer.Completed())
+		pThis->CurrentTurretNumber = pTypeExt->MultiWeapon_IdleTurretIndex.Get(pTypeExt->GetMultiWeaponTurretIndex(0));
+
 
 	return 0;
 }

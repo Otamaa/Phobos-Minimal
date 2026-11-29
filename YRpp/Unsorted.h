@@ -188,6 +188,8 @@ struct Game
 		{ JMP_FAST(0x5DA6C0); }
 	};
 
+	static void DestroyGameObjectVectors() { JMP_FAST(0x534450); }
+
 	static int __stdcall Main_Window_Proc(HWND hwnd, unsigned int message, unsigned int wParam, int lParam) { JMP_STD(0x7775C0); }
 
 	static void __fastcall GetKeyboardKeyString(unsigned short key, wchar_t* buffer)

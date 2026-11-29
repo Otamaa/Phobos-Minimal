@@ -21,6 +21,11 @@ public:
 	Nullable<bool> Crush_SelfUncloak {};
 	Nullable<bool> AttackTarget_WaitForTurreReset {};
 
+	Valueable<bool> MultiWeapon_ChangeTurret { false };
+	Valueable<int> MultiWeapon_TurretResetDelay { };
+	Nullable<int> MultiWeapon_IdleTurretIndex { };
+	std::vector<int> MultiWeapon_TurretIndices { };
+
 	UnitTypeExtData(UnitTypeClass* pObj) : FootTypeExtData(pObj)
 	{
 		this->AbsType = UnitTypeClass::AbsID;
@@ -62,6 +67,7 @@ public:
 
 	virtual bool WriteToINI(CCINIClass* pINI) const { return true; }
 
+	int GetMultiWeaponTurretIndex(int weaponIndex);
 private:
 	template<typename T>
 	void Serialize(T& Stm);

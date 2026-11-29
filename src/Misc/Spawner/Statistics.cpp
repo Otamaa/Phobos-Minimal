@@ -157,8 +157,15 @@ ASMJIT_PATCH(0x6C882A, RegisterGameEndTime_CorrectDuration, 0x6)
 {
 	if (IsStatisticsEnabled())
 	{
-		const int startTime = ScenarioClass::Instance->ElapsedTimer.StartTime;
-		R->ECX(startTime);
+		GET(const int, now, EAX);
+
+		const auto& timer = ScenarioClass::Instance->ElapsedTimer;
+
+		int elapsed = timer.TimeLeft;
+		if (timer.StartTime != -1)
+			elapsed += now - timer.StartTime;
+
+		R->ECX(now - elapsed);
 		return 0x6C882A + 0x6;
 	}
 

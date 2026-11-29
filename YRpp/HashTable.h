@@ -8,6 +8,8 @@ class HashString
 {
 public:
 	char Name[256];
+
+	bool operator==(const HashString& other) const { return strcmp(Name, other.Name) == 0; }
 };
 
 template<typename key_type, typename value_type>
@@ -17,10 +19,7 @@ public:
 	key_type Key;
 	value_type Value;
 
-	bool operator==(const HashObject& other) const
-	{
-		return Key == other.Key && Value == other.Value;
-	}
+	bool operator==(const HashObject&) const = default;
 };
 
 template<typename key_type, typename value_type>

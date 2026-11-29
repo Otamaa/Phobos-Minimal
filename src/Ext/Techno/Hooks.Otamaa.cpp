@@ -56,8 +56,13 @@ ASMJIT_PATCH(0x70D690, TechnoClass_FireDeathWeapon_Replace, 0x5) //4
 {
 	GET(TechnoClass*, pThis, ECX);
 
-	if (!pThis)
-		return 0x0;
+	if(!pThis->IsAlive || pThis->InLimbo || pThis->Health <= 0)
+		return 0x70D796;
+
+	auto pExt = TechnoExtContainer::Instance.Find(pThis);
+
+	if (pExt->HasFiredDeathWeapon)
+		return 0x70D796;
 
 	auto const pType = GET_TECHNOTYPE(pThis);
 	GET_STACK(int, nMult, 0x4);
@@ -69,28 +74,22 @@ ASMJIT_PATCH(0x70D690, TechnoClass_FireDeathWeapon_Replace, 0x5) //4
 	if (!pWeaponResult)
 		pWeaponResult = pType->DeathWeapon;
 
-	if (!pWeaponResult)
-	{
+	if (!pWeaponResult) {
 		auto const pPrimary = pThis->GetWeapon(0);
 
-		if (pPrimary && pPrimary->WeaponType)
-		{
+		if (pPrimary && pPrimary->WeaponType) {
 			if(pTypeExt->DeathWeapon_CheckAmmo && pThis->Ammo <= 0 )
 				return 0x70D796;
 
 			DetonateDeathWeapon(pThis, pType, pPrimary->WeaponType, nMult, false);
-		}
-		else
-		{
+		} else {
 			DetonateDeathWeapon(pThis, pType, RulesClass::Instance->DeathWeapon, nMult, true);
 		}
-
-	}
-	else
-	{
+	} else {
 		DetonateDeathWeapon(pThis, pType, pWeaponResult, nMult, false);
 	}
 
+	pExt->HasFiredDeathWeapon = true;
 	return 0x70D796;
 }
 

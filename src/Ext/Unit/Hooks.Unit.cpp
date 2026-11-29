@@ -160,22 +160,26 @@ ASMJIT_PATCH(0x7440BD, UnitClass_Remove, 0x6)
 
 ASMJIT_PATCH(0x74642C, UnitClass_ReceiveGunner, 6)
 {
-	GET(UnitClass*, Unit, ESI);
+	GET(FakeUnitClass*, pUnit, ESI);
 
-	const auto pTemp = std::exchange(Unit->TemporalImUsing, nullptr);
+	if (pUnit->TemporalImUsing)
+	{
+		auto const pExt = pUnit->_GetExtData();
 
-	if (pTemp)
-		pTemp->LetGo();
+		pUnit->TemporalImUsing->LetGo();
+		auto const pParked = std::exchange(pUnit->TemporalImUsing, nullptr);
+		auto const pDisplaced = std::exchange(pExt->MyOriginalTemporal, pParked);
 
-	TechnoExtContainer::Instance.Find(Unit)->MyOriginalTemporal = (pTemp);
+		if (pDisplaced && pDisplaced != pParked && pDisplaced->Owner == pUnit)
+		{
+			if (pDisplaced->Target)
+				pDisplaced->LetGo();
+
+			GameDelete<true,true>(pDisplaced);
+		}
+	}
+ 
 	return 0;
-}
-
-ASMJIT_PATCH(0x74653C, UnitClass_RemoveGunner, 0xA)
-{
-	GET(UnitClass*, Unit, EDI);
-	Unit->TemporalImUsing = std::exchange(TechnoExtContainer::Instance.Find(Unit)->MyOriginalTemporal, nullptr);
-	return 0x746546;
 }
 
 ASMJIT_PATCH(0x73769E, UnitClass_ReceivedRadioCommand_SpecificPassengers, 8)
@@ -628,8 +632,8 @@ ASMJIT_PATCH(0x746819, UnitClass_Init_Academy, 6)
 		return 0x74689B;
 
 	const auto pType = pThis->Type;
+	const auto pTypeExt = UnitTypeExtContainer::Instance.Find(pType);
 	const auto pHouseExt = HouseExtContainer::Instance.Find(pThis->Owner);
-
 
 	if (SetInitialVeteran(pThis))
 		pThis->Veterancy.Veterancy = 1.0f;
@@ -641,6 +645,15 @@ ASMJIT_PATCH(0x746819, UnitClass_Init_Academy, 6)
 		type = AbstractType::Infantry;
 
 	HouseExtData::ApplyAcademy(pThis->Owner, pThis, type);
+
+	if (pTypeExt->MultiWeapon_ChangeTurret) {
+		int defaultIndex = pTypeExt->GetMultiWeaponTurretIndex(0);
+
+		if (pTypeExt->MultiWeapon_TurretResetDelay > 0)
+			pThis->CurrentTurretNumber = pTypeExt->MultiWeapon_IdleTurretIndex.Get(defaultIndex);
+		else
+			pThis->CurrentTurretNumber = defaultIndex;
+	}
 
 	return 0x74689B;
 }

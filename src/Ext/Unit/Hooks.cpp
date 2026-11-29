@@ -17,6 +17,24 @@
 #include <VocClass.h>
 #include <VoxClass.h>
 
+DEFINE_HOOK(0x736E2E, UnitClass_FiringAI_UseWeaponTurretIndex, 0x6)
+{
+	GET(UnitClass*, pThis, ESI);
+	GET(int, weaponIndex, EAX);
+
+	auto const pType = pThis->Type;
+	auto const pTypeExt = UnitTypeExtContainer::Instance.Find(pType);
+
+	if (pTypeExt->MultiWeapon_ChangeTurret) {
+		pThis->CurrentTurretNumber = pTypeExt->GetMultiWeaponTurretIndex(weaponIndex);
+		int const delay = pTypeExt->MultiWeapon_TurretResetDelay;
+
+		if (delay > 0)
+			UnitExtContainer::Instance.Find(pThis)->MultiWeaponTurretResetTimer.Start(delay);
+	}
+
+	return 0;
+}
 ASMJIT_PATCH(0x73E361, UnitClass_MI_Unload_HarvesterDumpRate, 6)
 {
 	GET(UnitClass* const, pThis, ESI);
