@@ -27,8 +27,6 @@
 
 #include <Ext/Event/Body.h>
 
-bool RageQuit = false;
-
 bool IsQuitRequest(const MSG& msg) noexcept
 {
 	switch (msg.message)
@@ -58,14 +56,27 @@ bool IsFullscreenToggle(const MSG& msg) noexcept
 		&& (msg.lParam & KeyContextCodeFlag) != 0;
 }
 
+enum class QuickExitState {
+	None,
+	WaitingForMultiplayerExit,
+	ReadyToExit
+};
+
+static QuickExitState ExitState = QuickExitState::None;
+
 void RageQuitGame() {
+
+
 	if (SpawnerMain::GetMainConfigs()->QuickExit) {
 		if (Game::IsActive() && HouseClass::CurrentPlayer() && !Game::ScoreStuffLoad()) {
-			RageQuit = true;
+		
+			ExitState = QuickExitState::WaitingForMultiplayerExit;
+
 			EventExt::CreateEvent(HouseClass::CurrentPlayer->ArrayIndex, EventType::DESTRUCT);
 			EventExt::CreateEvent(HouseClass::CurrentPlayer->ArrayIndex, EventType::EXIT);
 		} else {
-			ExitProcess(0u);
+			ExitState = QuickExitState::ReadyToExit;
+			Game::IsActive = false;
 		}
 	}
 }
@@ -111,23 +122,69 @@ ASMJIT_PATCH(0x77786B, MainWindowProc_HandleRageQuit, 0x5)
 
 ASMJIT_PATCH(0x623125, OwnerDrawLoop_HandleRageQuit, 0x5)
 {
-	return RageQuit
-		? 0x623157
-		: 0;
+	enum { Continue = 0x0, CloseDialog = 0x623157 };
+
+	return ExitState != QuickExitState::None
+		? CloseDialog
+		: Continue;
 }
 
-//ASMJIT_PATCH(0x6BE091, WinMain_AfterGameLoop_HandleQuickExit, 0x6)
-//{
-//	if (SpawnerMain::GetMainConfigs()->QuickExit)
-//		ExitProcess(0);
-//
-//	return 0;
-//}
-//
-//ASMJIT_PATCH(0x686570, DisconnectGracefully_HandleQuickExit, 0x5)
-//{
-//	if (SpawnerMain::GetMainConfigs()->QuickExit)
-//		ExitProcess(0);
-//
-//	return 0;
-//}
+ASMJIT_PATCH(0x6BE091, WinMain_AfterGameLoop_HandleQuickExit, 0x6)
+{
+	enum { ContinueShutdown = 0x0, ReturnFromWinMain = 0x6BE163 };
+
+	if (!SpawnerMain::GetMainConfigs()->QuickExit)
+		return ContinueShutdown;
+
+	// Return through the game entry point so shutdown hooks can archive the debug log.
+	R->EAX(0);
+	return ReturnFromWinMain;
+}
+
+ASMJIT_PATCH(0x686570, DoAbort_HandleQuickExit, 0x5)
+{
+	enum { ContinueAbort = 0x0, ReturnFromAbort = 0x6866F7 };
+
+	if (!SpawnerMain::GetMainConfigs()->QuickExit)
+		return ContinueAbort;
+
+	// The multiplayer exit events have already had a chance to run.
+	ExitState = QuickExitState::ReadyToExit;
+	Game::IsActive = false;
+	return ReturnFromAbort;
+}
+
+ASMJIT_PATCH(0x48CEAF, MainGame_ReturnAfterQuickExit, 0x5)
+{
+	enum { ContinueShutdown = 0x0, ReturnFromMainGame = 0x48CFC6 };
+
+	return ExitState == QuickExitState::ReadyToExit
+		? ReturnFromMainGame
+		: ContinueShutdown;
+}
+
+ASMJIT_PATCH(0x48CDD8, MainGame_HandleQuickExitAfterInitialGameSelection, 0x8)
+{
+	enum { StartGame = 0x48CDE0, ReleaseMouse = 0x48CFB7, ReturnFromMainGame = 0x48CFC6 };
+
+	if (ExitState == QuickExitState::ReadyToExit)
+		return ReturnFromMainGame;
+
+	GET(unsigned char, gameSelected, EAX);
+	return gameSelected
+		? StartGame
+		: ReleaseMouse;
+}
+
+ASMJIT_PATCH(0x48CFAF, MainGame_HandleQuickExitAfterNextGameSelection, 0x8)
+{
+	enum { StartGame = 0x48CDE5, ReleaseMouse = 0x48CFB7, ReturnFromMainGame = 0x48CFC6 };
+
+	if (ExitState == QuickExitState::ReadyToExit)
+		return ReturnFromMainGame;
+
+	GET(unsigned char, gameSelected, EAX);
+	return gameSelected
+		? StartGame
+		: ReleaseMouse;
+}
