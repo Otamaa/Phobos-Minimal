@@ -63,5 +63,5 @@ protected:
 		someSHP = 0;
 	}
 };
-//idk , this tripped 
-//static_assert(sizeof(ProgressScreenClass) == 0x84 , "Invalid Size!");
+
+//static_assert(sizeof(ProgressScreenClass) == 0x88 , "Invalid Size!");

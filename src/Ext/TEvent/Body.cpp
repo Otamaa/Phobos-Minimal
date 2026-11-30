@@ -60,20 +60,7 @@ namespace std
 
 NOINLINE HouseClass* TEventExtData::ResolveHouseParam(int const param, HouseClass* const pOwnerHouse)
 {
-	if (param == -1)
-		return nullptr;
-
-	if (param == 8997)
-	{
-		return pOwnerHouse;
-	}
-
-	if (HouseClass::Index_IsMP(param))
-	{
-		return HouseClass::FindByIndex(param);
-	}
-
-	return HouseClass::FindByCountryIndex(param);
+	return HouseClass::ResolveHouseParams<true, true, false>(param, pOwnerHouse);
 }
 
 std::pair<bool, bool> TEventExtData::GetPersistableFlag(PhobosTriggerEvent nAction)
@@ -530,7 +517,7 @@ HouseClass* TEventExtData::GetHouse(int TEvetValue, HouseClass* pEventHouse)
 	if (TEvetValue <= -2)
 		return pEventHouse;
 	else if (TEvetValue >= 0)
-		return HouseClass::Index_IsMP(TEvetValue) ? HouseClass::FindByIndex(TEvetValue) : HouseClass::FindByCountryIndex(TEvetValue);
+		return HouseClass::ResolveHouseParams(TEvetValue);
 
 	return nullptr;
 }
@@ -642,8 +629,7 @@ bool TEventExtData::HouseOwnsTechnoTypeTEvent(TEventClass* pThis)
 	if (!pType)
 		return false;
 
-	auto pHouse = HouseClass::Index_IsMP(pThis->Value)
-	? HouseClass::FindByIndex(pThis->Value) : HouseClass::FindByCountryIndex(pThis->Value) ;
+	auto pHouse = HouseClass::ResolveHouseParams(pThis->Value);
 
 	if (!pHouse)
 		return false;
@@ -1242,12 +1228,13 @@ bool TEventExtData::VanillaTriggerEventOccured(TEventClass* pThis, EventArgs& Ar
 	case TriggerEvent::ThievedBy:                   // 0x03  (guarded)
 	{
 		result = false;
+		bool isParamMP = false;
 
 		if (guarded()) {
-			if (HouseClass* t = tgt()) {
+			if (HouseClass* t = HouseClass::ResolveHouseParams<true, true>(pThis->Value, isParamMP)) {
 				result = t->HasBeenThieved;
 			} else {
-				result = !HouseClass::Index_IsMP(pThis->Value);
+				result = !isParamMP;
 			}
 		}
 		break;
@@ -1255,26 +1242,28 @@ bool TEventExtData::VanillaTriggerEventOccured(TEventClass* pThis, EventArgs& Ar
 	case TriggerEvent::HouseDiscovered:             // 0x05
 	{
 		result = false;
+		bool isParamMP = false;
 
-		if (HouseClass* t = tgt()) {
+		if (HouseClass* t = HouseClass::ResolveHouseParams<true, true>(pThis->Value, isParamMP)) {
 			result = t->DiscoveredByPlayer;
 		} else {
-			result = !HouseClass::Index_IsMP(pThis->Value);
+			result = !isParamMP;
 		}
 		break;
 	}
 	case TriggerEvent::DestroyedUnitsAll:           // 0x09
 	{
 		result = false;
+		bool isParamMP = false;
 
-		if (HouseClass* targetHouse = tgt())
+		if (HouseClass* targetHouse = HouseClass::ResolveHouseParams<true, true>(pThis->Value, isParamMP))
 		{
 			result = targetHouse->ActiveUnitTypes.total() <= 0 &&
 				targetHouse->ActiveInfantryTypes.total() <= 0;
 		}
 		else
 		{
-			result = !HouseClass::Index_IsMP(pThis->Value);
+			result = !isParamMP;
 		}
 
 		break;
@@ -1282,19 +1271,21 @@ bool TEventExtData::VanillaTriggerEventOccured(TEventClass* pThis, EventArgs& Ar
 	case TriggerEvent::DestroyedBuildingsAll:       // 0x0A
 	{
 		result = false;
+		bool isParamMP = false;
 
-		if (HouseClass* targetHouse = tgt()) {
+		if (HouseClass* targetHouse = HouseClass::ResolveHouseParams<true, true>(pThis->Value, isParamMP)) {
 			result = targetHouse->OwnedBuildings <= 0;
 		} else {
-			result = !HouseClass::Index_IsMP(pThis->Value);
+			result = !isParamMP;
 		}
 		break;
 	}
 	case TriggerEvent::DestroyedAll:                // 0x0B
 	{
 		result = true;
+		bool isParamMP = false;
 
-		if (HouseClass* targetHouse = tgt()) {
+		if (HouseClass* targetHouse = HouseClass::ResolveHouseParams<true, true>(pThis->Value, isParamMP)) {
 	
 				if (targetHouse->ActiveInfantryTypes.total() <= 0) {
 					for (auto& bld : targetHouse->Buildings) {
@@ -1324,66 +1315,68 @@ bool TEventExtData::VanillaTriggerEventOccured(TEventClass* pThis, EventArgs& Ar
 				}
 
 			} else {
-				result = !HouseClass::Index_IsMP(pThis->Value);
-		}
+				result = !isParamMP;
+			}
 
 		break;
 	}
 	case TriggerEvent::LowPower:                     // 0x1E
 	{
 		result = false;
+		bool isParamMP = false;
 
-		if (HouseClass* targetHouse = tgt())
+		if (HouseClass* targetHouse = HouseClass::ResolveHouseParams<true, true>(pThis->Value, isParamMP))
 		{
 			result = targetHouse->GetPowerPercentage() < 1.0;
 		}
 		else
 		{
-			result = !HouseClass::Index_IsMP(pThis->Value);
+			result = !isParamMP;
 		}
 		break;
 	}
 	case TriggerEvent::PowerFull:                    // 0x3A
 	{
 		result = false;
+		bool isParamMP = false;
 
-		if (HouseClass* targetHouse = tgt())
+		if (HouseClass* targetHouse = HouseClass::ResolveHouseParams<true, true>(pThis->Value, isParamMP))
 		{
 			result = targetHouse->GetPowerPercentage() >= 1.0;
 		}
 		else
 		{
-			result = !HouseClass::Index_IsMP(pThis->Value);
+			result = !isParamMP;
 		}
 		break;
 	}
 	case TriggerEvent::DestroyedUnitsNaval:         // 0x37
 	{
 		result = false;
+		bool isParamMP = false;
 
-		if (HouseClass* targetHouse = tgt())
+		if (HouseClass* targetHouse = HouseClass::ResolveHouseParams<true, true>(pThis->Value, isParamMP))
 		{
 			result = targetHouse->OwnedNavy <= 0;
 		}
 		else
 		{
-			result = !HouseClass::Index_IsMP(pThis->Value);
+			result = !isParamMP;
 		}
 		break;
 	}
 	case TriggerEvent::DestroyedUnitsLand:          // 0x38
 	{
 		result = false;
+		bool isParamMP = false;
 
-		if (HouseClass* targetHouse = tgt())
-		{
+		if (HouseClass* targetHouse = HouseClass::ResolveHouseParams<true, true>(pThis->Value, isParamMP)) {
 			result = (targetHouse->OwnedUnits - targetHouse->OwnedNavy) <= 0 &&
 				targetHouse->OwnedInfantry <= 0;
+		} else {
+			result = !isParamMP;
 		}
-		else
-		{
-			result = !HouseClass::Index_IsMP(pThis->Value);
-		}
+
 		break;
 	}
 
@@ -1397,9 +1390,8 @@ bool TEventExtData::VanillaTriggerEventOccured(TEventClass* pThis, EventArgs& Ar
 		if (guarded() && Args.Source) {
 			int param = pThis->Value;
 			// convert Player @ X to real index
-			if (HouseClass::Index_IsMP(pThis->Value)) {
-				auto const pPlayer = TEventExtData::ResolveHouseParam(pThis->Value);
-				param = pPlayer ? pPlayer->ArrayIndex : -1;
+			if (auto pParam = TEventExtData::ResolveHouseParam(pThis->Value)) {
+				param = pParam ? pParam->ArrayIndex : -1;
 			}
 
 			result = param == Args.Source->GetOwningHouse()->ArrayIndex;
@@ -1643,19 +1635,14 @@ bool TEventExtData::AresTriggerEventOccured(TEventClass* pThis, EventArgs& Args,
 		}
 		case AresTriggerEvents::AllKeepAlivesDestroyed:
 		{
-			HouseClass* pHouse = pThis->Value == 0x2325 ?
-				nullptr : HouseClass::Index_IsMP(pThis->Value) ?
-				HouseClass::FindByIndex(pThis->Value) : HouseClass::FindByCountryIndex(pThis->Value);
+			HouseClass* pHouse = HouseClass::ResolveHouseParams<true, false>(pThis->Value);
 
 			result = pHouse && HouseExtContainer::Instance.Find(pHouse)->KeepAliveCount <= 0;
 			return true;
 		}
 		case AresTriggerEvents::AllKeppAlivesBuildingDestroyed:
 		{
-			HouseClass* pHouse = pThis->Value == 0x2325 ?
-				nullptr : HouseClass::Index_IsMP(pThis->Value) ?
-				HouseClass::FindByIndex(pThis->Value) : HouseClass::FindByCountryIndex(pThis->Value);
-
+			HouseClass* pHouse = HouseClass::ResolveHouseParams<true, false>(pThis->Value);
 			result = pHouse && HouseExtContainer::Instance.Find(pHouse)->KeepAliveBuildingCount <= 0;
 			break;
 		}

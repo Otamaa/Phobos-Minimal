@@ -554,6 +554,135 @@ public:
 	double GetWeedStoragePercentage()
 		{ JMP_THIS(0x4F9750); }
 
+	static OPTIONALINLINE HouseClass* GetHouseByNegativeParam(int param) {
+		switch (param)
+		{
+		case -1:
+		{
+			std::vector<HouseClass*> _buffer;
+			_buffer.reserve(HouseClass::Array->size());
+
+			// Random non-neutral
+			for (auto pHouse : *HouseClass::Array) {
+				if (!pHouse->Defeated
+					&& (pHouse != HouseClass::Observer())
+					&& !pHouse->Type->MultiplayPassive)
+				{
+					_buffer.push_back(pHouse);
+				}
+			}
+
+			return _buffer.empty() ?
+				nullptr : _buffer[ScenarioClass::Instance->Random.RandomFromMax(_buffer.size() - 1)];
+		}
+		case -2:
+		{
+			// Find first Neutral
+			for (auto pHouseNeutral : *HouseClass::Array) {
+				if (pHouseNeutral->IsNeutral()) {
+					return pHouseNeutral;
+				}
+			}
+
+			return nullptr;
+		}
+		case -3:
+		{
+			std::vector<HouseClass*> _buffer2;
+			_buffer2.reserve(HouseClass::Array->size());
+
+			// Random Human Player
+			for (auto pHouse : *HouseClass::Array)
+			{
+				if (pHouse->IsControlledByHuman()
+					&& !pHouse->Defeated
+					&& (pHouse != HouseClass::Observer()))
+				{
+					_buffer2.push_back(pHouse);
+				}
+			}
+
+			return _buffer2.empty() ?
+				nullptr :
+				_buffer2[(ScenarioClass::Instance->Random.RandomFromMax(_buffer2.size() - 1))]
+				;
+		}
+		case -4:
+		{
+			// Find first HumanControlled
+			for (auto pHouse : *HouseClass::Array) {
+				if (pHouse->IsControlledByHuman()) {
+					return pHouse;
+				}
+			}
+		}
+		default:
+			return nullptr;
+		}
+	}
+
+	template<bool checkKnown = false, bool checkNegOne = false, bool checkMoreNegParam = false>
+	static OPTIONALINLINE HouseClass* ResolveHouseParams(int param, HouseClass* pFallback = nullptr)
+	{
+		if constexpr (checkKnown && !checkMoreNegParam){
+			if constexpr (checkNegOne) {
+				if (param == -1)
+					return nullptr;
+			}
+
+			if (param == 8997) {
+				return pFallback;
+			}
+		}
+		else if constexpr (checkMoreNegParam)
+		{
+			if (param == 8997) {
+				return pFallback;
+			}
+
+			if (auto pNegHouse = HouseClass::GetHouseByNegativeParam(param))
+				return pNegHouse;
+		}
+
+		HouseClass* const result = HouseClass::Index_IsMP(param) ?
+			HouseClass::FindByIndex(param) : HouseClass::FindByCountryIndex(param);
+		return !result ? pFallback : result;
+	}
+
+	template<bool checkKnown = false, bool checkNegOne = false, bool checkMoreNegParam = false>
+	static OPTIONALINLINE HouseClass* ResolveHouseParams(int param, bool& ParamisMP , HouseClass* pFallback = nullptr)
+	{
+		if constexpr (checkKnown && !checkMoreNegParam)
+		{
+			if constexpr (checkNegOne)
+			{
+				if (param == -1)
+					return nullptr;
+			}
+
+			if (param == 8997)
+			{
+				return pFallback;
+			}
+		}
+		else if constexpr (checkMoreNegParam)
+		{
+			if (param == 8997)
+			{
+				return pFallback;
+			}
+
+			if (auto pNegHouse = HouseClass::GetHouseByNegativeParam(param))
+				return pNegHouse;
+		}
+
+		ParamisMP = HouseClass::Index_IsMP(param);
+
+		HouseClass* const result = ParamisMP ?
+			HouseClass::FindByIndex(param) : HouseClass::FindByCountryIndex(param);
+		return !result ? pFallback : result;
+	}
+
 	// no LostThreatNode() , this gets called also when node building dies! BUG
 	void AcquiredThreatNode()
 		{ JMP_THIS(0x509130); }

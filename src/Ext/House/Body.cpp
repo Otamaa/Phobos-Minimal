@@ -2023,104 +2023,25 @@ bool HouseExtData::IsObserverPlayer(HouseClass* pCur)
 
 int HouseExtData::GetHouseIndex(int param, TeamClass* pTeam = nullptr, TActionClass* pTAction = nullptr)
 {
+	bool isMP = false;
+	HouseClass* pDefaultHouse = pTeam ? pTeam->OwnerHouse : (pTAction ? pTAction->TeamType->Owner : nullptr);
+	auto pHouseRet = HouseClass::ResolveHouseParams<true, false, true>(param, isMP, pDefaultHouse);
+
 	// Special case that returns the house index of the TeamClass object or the Trigger Action
-	if (param == 8997)
+	if (param == 8997 && pHouseRet)
 	{
-		if (pTAction)
-			return (pTeam ? pTeam->OwnerHouse->ArrayIndex : pTAction->TeamType->Owner->ArrayIndex);
-		else
-			return -1;
+		return pHouseRet->ArrayIndex; //special case , dont do further check;
+	}	else if (param < 0 && pHouseRet) {
+		return pHouseRet->ArrayIndex; //negative index param already has their own check
 	}
 
-	if (param < 0)
-	{
-		StackVector<HouseClass* , 20> housesListIdx {};
-
-		switch (param)
-		{
-		case -1:
-		{
-			// Random non-neutral
-			for (auto pHouse : *HouseClass::Array)
-			{
-				if (!pHouse->Defeated
-					&& !HouseExtData::IsObserverPlayer(pHouse)
-					&& !pHouse->Type->MultiplayPassive)
-				{
-					housesListIdx->push_back(pHouse);
-				}
-			}
-
-			return housesListIdx->empty() ?
-				-1 :
-				housesListIdx[ScenarioClass::Instance->Random.RandomFromMax(housesListIdx->size() - 1)]->ArrayIndex;
-		}
-		case -2:
-		{
-			// Find first Neutral
-			for (auto pHouseNeutral : *HouseClass::Array)
-			{
-				if (pHouseNeutral->IsNeutral())
-				{
-					return pHouseNeutral->ArrayIndex;
-				}
-			}
-
-			return -1;
-		}
-		case -3:
-		{
-			// Random Human Player
-			for (auto pHouse : *HouseClass::Array)
-			{
-				if (pHouse->IsControlledByHuman()
-					&& !pHouse->Defeated
-					&& !HouseExtData::IsObserverPlayer(pHouse))
-				{
-					housesListIdx->push_back(pHouse);
-				}
-			}
-
-			return housesListIdx->empty() ?
-				-1 :
-				housesListIdx[(ScenarioClass::Instance->Random.RandomFromMax(housesListIdx->size() - 1))]
-				->ArrayIndex;
-		}
-		default:
-			return -1;
-		}
-	}
-
-	// Transtale the Multiplayer index into a valid index for the HouseClass array
-	if (HouseClass::Index_IsMP(param))
-	{
-		if (HouseClass* pHouse = HouseClass::FindByIndex(param))
-		{
-			if (!pHouse->Defeated
-				&& !pHouse->IsObserver()
-				&& !pHouse->Type->MultiplayPassive)
-			{
-				return pHouse->ArrayIndex;
-			}
-		}
-
+	if (!pHouseRet->Defeated && !pHouseRet->IsObserver())
 		return -1;
-	}
 
-
-	// Positive index values check. Includes any kind of House
-	if (HouseClass* pHouse = HouseClass::FindByCountryIndex(param))
-	{
-		if (!pHouse->Defeated && !pHouse->IsObserver())
-		{
-			return pHouse->ArrayIndex;
-		}
-
+	if (isMP && pHouseRet->Type->MultiplayPassive)
 		return -1;
-	}
 
-
-	return -1;
+	return pHouseRet->ArrayIndex;
 }
 
 bool HouseExtData::UpdateHarvesterProduction()

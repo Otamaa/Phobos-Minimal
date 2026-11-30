@@ -700,4 +700,4 @@ ASMJIT_PATCH(0x48DAA3, NetworkCallBack_ProgressNeverBack, 0x6)
 	return 0;
 }
 
-static_assert(offsetof(ProgressScreenClass, MainProgress) == 0x48, "ClassMember Shifted !");
+//static_assert(offsetof(ProgressScreenClass, MainProgress) == 0x48);

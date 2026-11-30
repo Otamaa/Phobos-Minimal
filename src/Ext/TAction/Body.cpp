@@ -467,9 +467,7 @@ bool TActionExtData::CreateDropshipLoadoutTransport(TActionClass* pThis, HouseCl
 	// Overwrite the owner of the Dropship transports
 	if (pThis->Param4 == 1)
 	{
-		pDropshipHouse = HouseClass::Index_IsMP(pThis->Param5)
-			? HouseClass::FindByIndex(pThis->Param5)
-			: HouseClass::FindByCountryIndex(pThis->Param5);
+		pDropshipHouse = HouseClass::ResolveHouseParams<false, false, false>(pThis->Param5);
 	}
 
 	auto const pHouseExt = HouseExtContainer::Instance.Find(pHouse);
@@ -633,8 +631,7 @@ bool TActionExtData::UndeployToWaypoint(TActionClass* pThis, HouseClass* pHouse,
 	const int houseIndex = pThis->Param3;
 
 	if (houseIndex >= 0) {
-		vHouse = HouseClass::Index_IsMP(houseIndex) ?
-			HouseClass::FindByIndex(houseIndex) : HouseClass::FindByCountryIndex(houseIndex);
+		vHouse = HouseClass::ResolveHouseParams<false, false, false>(houseIndex);
 	}
 	else if (houseIndex == -1) {
 		allHouse = true;
@@ -752,7 +749,7 @@ bool TActionExtData::MessageForSpecifiedHouse(TActionClass* pThis, HouseClass* p
 		houseIdx = pThis->Param3;
 	}
 
-	const HouseClass* pTargetHouse = HouseClass::Index_IsMP(houseIdx) ? HouseClass::FindByIndex(houseIdx) : HouseClass::FindByCountryIndex(houseIdx);
+	const HouseClass* pTargetHouse = HouseClass::ResolveHouseParams<false, false, false>(houseIdx);
 	if (!pTargetHouse)
 		return true;
 
@@ -1514,9 +1511,7 @@ bool TActionExtData::EditAngerNode(TActionClass* pThis, HouseClass* pHouse, Obje
 	{
 		if (pThis->Value >= 0)
 		{
-			HouseClass* pTargetHouse = HouseClass::Index_IsMP(pThis->Value) ?
-				HouseClass::FindByIndex(pThis->Value) :
-				HouseClass::FindByCountryIndex(pThis->Value);
+			HouseClass* pTargetHouse = HouseClass::ResolveHouseParams<false, false, false>(pThis->Value);
 
 			setValue(pTargetHouse);
 		}
@@ -1536,9 +1531,7 @@ bool TActionExtData::ClearAngerNode(TActionClass* pThis, HouseClass* pHouse, Obj
 {
 	if (pThis->Value >= 0)
 	{
-		HouseClass* pTargetHouse = HouseClass::Index_IsMP(pThis->Value) ?
-			HouseClass::FindByIndex(pThis->Value) :
-			HouseClass::FindByCountryIndex(pThis->Value);
+		HouseClass* pTargetHouse = HouseClass::ResolveHouseParams<false, false , false>(pThis->Value);
 
 		if (pTargetHouse && pTargetHouse->AngerNodes.Count > 0)
 		{
@@ -1569,9 +1562,7 @@ bool TActionExtData::SetForceEnemy(TActionClass* pThis, HouseClass* pHouse, Obje
 	{
 		if (pThis->Param3 != -2)
 		{
-			HouseClass* pTargetHouse = HouseClass::Index_IsMP(pThis->Param3) ?
-				HouseClass::FindByIndex(pThis->Param3) :
-				HouseClass::FindByCountryIndex(pThis->Param3);
+			HouseClass* pTargetHouse = HouseClass::ResolveHouseParams<false, false , false>(pThis->Param3);
 
 			if (pTargetHouse && !pHouse->IsAlliedWith(pTargetHouse))
 			{
@@ -1869,75 +1860,7 @@ bool TActionExtData::RunSuperWeaponAtWaypoint(TActionClass* pThis, HouseClass* p
 
 static NOINLINE HouseClass* GetPlayerAt(int param, HouseClass* const pOwnerHouse = nullptr)
 {
-	if (param == 8997)
-	{
-		return pOwnerHouse;
-	}
-
-	if (param < 0)
-	{
-		StackVector<HouseClass* , 10> housesListIdx {};
-
-		switch (param)
-		{
-		case -1:
-		{
-			// Random non-neutral
-			for (auto pHouse : *HouseClass::Array)
-			{
-				if (!pHouse->Defeated
-					&& !HouseExtData::IsObserverPlayer(pHouse)
-					&& !pHouse->Type->MultiplayPassive)
-				{
-					housesListIdx->push_back(pHouse);
-				}
-			}
-
-			return housesListIdx->empty() ?
-				nullptr : housesListIdx[ScenarioClass::Instance->Random.RandomFromMax(housesListIdx->size() - 1)];
-		}
-		case -2:
-		{
-			// Find first Neutral
-			for (auto pHouseNeutral : *HouseClass::Array)
-			{
-				if (pHouseNeutral->IsNeutral())
-				{
-					return pHouseNeutral;
-				}
-			}
-
-			return nullptr;
-		}
-		case -3:
-		{
-			// Random Human Player
-			for (auto pHouse : *HouseClass::Array)
-			{
-				if (pHouse->IsControlledByHuman()
-					&& !pHouse->Defeated
-					&& !HouseExtData::IsObserverPlayer(pHouse))
-				{
-					housesListIdx->push_back(pHouse);
-				}
-			}
-
-			return housesListIdx->empty() ?
-				nullptr :
-				housesListIdx[(ScenarioClass::Instance->Random.RandomFromMax(housesListIdx->size() - 1))]
-				;
-		}
-		default:
-			return nullptr;
-		}
-	}
-
-	if (HouseClass::Index_IsMP(param))
-	{
-		return HouseClass::FindByIndex(param);
-	}
-
-	return HouseClass::FindByCountryIndex(param);
+	return HouseClass::ResolveHouseParams<true,false, true>(param, pOwnerHouse);
 }
 
 bool TActionExtData::ActivateFirestorm(TActionClass* pAction, HouseClass* pHouse, ObjectClass* pObject, TriggerClass* pTrigger, CellStruct* location)
