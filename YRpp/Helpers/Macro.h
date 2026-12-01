@@ -5,6 +5,8 @@
 // In this file: Alternatives to CTRL + H...
 
 // macros DCoder uses and pd dislikes :)
+#define GET_REF(clsname, var, reg) \
+	clsname& var = R->ref_ ## reg<clsname>();
 
 #define GET(clsname, var, reg) \
 	clsname var = R->reg<clsname>();

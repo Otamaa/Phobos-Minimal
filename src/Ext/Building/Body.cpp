@@ -2992,7 +2992,7 @@ DEFINE_FUNCTION_JUMP(LJMP, 0x459ED0, FakeBuildingClass::__GetUIName)
 				  for (int i = 0; i < Math::abs(ScenarioClass::Instance->Random.Random() % 3) + 7; i++) {
 					  ParticleSystemClass* psys = GameCreate<ParticleSystemClass>(FakeRulesClass::Instance->DefaultFirestormExplosionSystem,
 						  coordVic,
-						  NULL,
+						  nullptr,
 						  pVictim);
 					  psys->TimeToDie = true;
 				  }

@@ -276,6 +276,19 @@ public:
 		}
 	}
 
+	// Reference directly into the saved register slot.
+	// Writes go straight to what Syringe restores on return.
+	template<typename T>
+	SYRINGE_FORCE_INLINE T& Ref() noexcept
+	{
+		static_assert(sizeof(T) <= sizeof(DWORD), "SYRINGE: Ref<T>() type exceeds register width.");
+		static_assert(std::is_trivially_copyable_v<T>, "SYRINGE: Ref<T>() requires trivially copyable type.");
+		static_assert(!std::is_reference_v<T>, "SYRINGE: Ref<T>() T must not be a reference.");
+
+		// x86 is little-endian: T& aliases the low bytes, same as AL/AX/EAX partial writes.
+		return *reinterpret_cast<T*>(&this->data);
+	}
+
 	// Modifies only low 16 bits; upper 16 bits unchanged (x86 partial register write)
 	SYRINGE_FORCE_INLINE void Set16(WORD value) noexcept
 	{
@@ -397,6 +410,8 @@ public:
 		{ return this->_ ## reg.Get<T>(); } \
 	template<typename T> SYRINGE_FORCE_INLINE void reg(T value) noexcept \
 		{ this->_ ## reg.Set(value); } \
+	template<typename T> SYRINGE_FORCE_INLINE T& ref_ ## reg() noexcept \
+		{ return this->_ ## reg.Ref<T>(); } \
 
 #define REG_SHORTCUTS_X(r) \
 	SYRINGE_FORCE_INLINE WORD r ## X() const noexcept \
