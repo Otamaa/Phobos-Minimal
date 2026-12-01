@@ -907,6 +907,7 @@ public:
 	Valueable<AffectedHouse> RevealHouses { AffectedHouse::Team };
 
 	Valueable<AffectedSurvivor> Survivors_ReplaceTagTo { AffectedSurvivor::Crew };
+	Valueable<ParticleSystemClass*> DefaultFirestormExplosionSystem { nullptr };
 #pragma endregion
 
 public:

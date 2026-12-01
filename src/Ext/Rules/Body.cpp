@@ -1409,6 +1409,7 @@ void FakeRulesClass::Serialize(T& Stm)
 
 		.Process(this->RevealHouses)
 		.Process(this->Survivors_ReplaceTagTo)
+		.Process(this->DefaultFirestormExplosionSystem)
 	;
 }
 
@@ -4384,6 +4385,8 @@ void FakeRulesClass::_ReadCombatDamage(CCINIClass* pINI)
 	this->UncloakWhenLowHealth.Read(exINI, GameStrings::CombatDamage(), "Cloak.UncloakWhenLowHealth");
 	this->AutoTarget_InsignificantWhenMindControlled.Read(exINI, GameStrings::CombatDamage(), "AutoTarget.InsignificantWhenMindControlled");
 	this->AttackTarget_WaitForTurreReset.Read(exINI, GameStrings::CombatDamage(), "UnitAttackTarget.WaitForTurreReset");
+
+	this->DefaultFirestormExplosionSystem.Read(exINI, GameStrings::CombatDamage(), "DefaultFirestormExplosionSystem");
 }
 
 #pragma region WeaponTypeBuffer

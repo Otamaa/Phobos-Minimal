@@ -209,6 +209,7 @@
     <ClCompile Include="src\New\Entity\LaserTrailDataEntry.cpp" />
     <ClCompile Include="src\New\Entity\PowerPlantEnhancerClass.cpp" />
     <ClCompile Include="src\New\Entity\PrismRelay.cpp" />
+    <ClCompile Include="src\New\Entity\ScenarioLighningState.cpp" />
     <ClCompile Include="src\New\Entity\ShiftSchedule.cpp" />
     <ClCompile Include="src\New\Entity\TheaterImageClass.cpp" />
     <ClCompile Include="src\New\Entity\TiberiumEaterTypeClass.cpp" />
@@ -769,6 +770,7 @@
     <ClInclude Include="src\Misc\Spawner\FrameGate.h" />
     <ClInclude Include="src\Misc\Spawner\MPStatsFix.h" />
     <ClInclude Include="src\Misc\Spawner\PacketRedundancy.h" />
+    <ClInclude Include="src\New\Entity\ScenarioLightingState.h" />
     <ClInclude Include="src\New\Entity\TintTypeClass.h" />
     <ClInclude Include="src\New\Entity\ZoomManager.h" />
     <ClInclude Include="src\New\SelectedButton\SelectedButtonClass.h" />

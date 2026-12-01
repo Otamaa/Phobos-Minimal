@@ -1937,3 +1937,50 @@ double VelocityClass::GetPitchRad()
 	//static_assert(1.570796326794897 == Math::DEG90_AS_RAD, "DEG90_AS_RAD Missmatch !");
 	return adjustedPitch * Math::BINARY_ANGLE_MAGIC;
 }
+
+bool PCXImages::BlitToSurfaceClipped(const Point2D& position, const RectangleStruct& bounds, DSurface* pTarget, BSurface* pPCX, WORD transparentColor)
+{
+	if (!pTarget || !pPCX || pTarget->Get_Bytes_Per_Pixel() != sizeof(WORD) || pPCX->Get_Bytes_Per_Pixel() != sizeof(WORD))
+		return false;
+
+	using Coordinate = std::int64_t;
+	const auto left = (std::max<Coordinate>)({ 0, position.X, bounds.X });
+	const auto top = (std::max<Coordinate>)({ 0, position.Y, bounds.Y });
+	const auto right = (std::min<Coordinate>)({ pTarget->Width, static_cast<Coordinate>(position.X) + pPCX->Width, static_cast<Coordinate>(bounds.X) + bounds.Width });
+	const auto bottom = (std::min<Coordinate>)({ pTarget->Height, static_cast<Coordinate>(position.Y) + pPCX->Height, static_cast<Coordinate>(bounds.Y) + bounds.Height });
+	if (left >= right || top >= bottom)
+		return false;
+
+	auto pTargetPixels = static_cast<WORD*>(pTarget->Lock());
+	if (!pTargetPixels)
+		return false;
+
+	auto pSourcePixels = static_cast<const WORD*>(pPCX->Lock());
+	if (!pSourcePixels)
+	{
+		pTarget->Unlock();
+		return false;
+	}
+
+	const auto targetStride = static_cast<std::ptrdiff_t>(pTarget->Get_Pitch()) / static_cast<int>(sizeof(WORD));
+	const auto sourceStride = static_cast<std::ptrdiff_t>(pPCX->Get_Pitch()) / static_cast<int>(sizeof(WORD));
+	const auto sourceX = static_cast<std::ptrdiff_t>(left - position.X);
+	const auto sourceY = static_cast<std::ptrdiff_t>(top - position.Y);
+	const auto width = static_cast<int>(right - left);
+	const auto height = static_cast<int>(bottom - top);
+
+	for (int y = 0; y < height; ++y)
+	{
+		auto pTargetRow = pTargetPixels + (static_cast<std::ptrdiff_t>(top) + y) * targetStride + left;
+		const auto pSourceRow = pSourcePixels + (sourceY + y) * sourceStride + sourceX;
+		for (int x = 0; x < width; ++x)
+		{
+			if (pSourceRow[x] != transparentColor)
+				pTargetRow[x] = pSourceRow[x];
+		}
+	}
+
+	pPCX->Unlock();
+	pTarget->Unlock();
+	return true;
+}

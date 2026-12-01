@@ -11,6 +11,8 @@
 #include <Utilities/VectorSet.h>
 #include <Utilities/PhobosPCXFile.h>
 
+#include <New/Entity/ScenarioLightingState.h>
+
 class VoxClass;
 
 class TechnoExtData;
@@ -158,6 +160,8 @@ public:
 	int MissionTimer_Type {};
 	int MissionTimer_Variable {};
 	bool MissionTimer_Reverse {};
+
+	std::unique_ptr<ScenarioLightingState> PendingLighting { };
 #pragma endregion
 
 	void SetVariableToByID(const bool IsGlobal, int nIndex, char bState);

@@ -134,3 +134,13 @@ struct SchemeNode
 	char Name[256];
 	DynamicVectorClass<ColorScheme*>* Schemes;
 };
+
+struct SchemeLibrary
+{
+	DEFINE_REFERENCE(SchemeLibrary*, Instance, 0xAC48F0u)
+
+	TheaterType Theater;
+	DynamicVectorClass<char*>* ColorNames;
+	DynamicVectorClass<HSVClass>* BaseColors;
+	HashTable<HashString, SchemeNode*>* Palettes;
+};

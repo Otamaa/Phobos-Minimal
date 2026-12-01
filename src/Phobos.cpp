@@ -1399,6 +1399,7 @@ HCURSOR __stdcall LoadCursorA_Wrapper(HINSTANCE hInstance, LPCSTR lpCursorName)
 }
 
 //#include <Misc/ReShade/Runtime/dll_main.h>
+//#include <meta>
 
 BOOL APIENTRY DllMain(HANDLE hInstance, DWORD  ul_reason_for_call, LPVOID lpReserved)
 {
@@ -1474,3 +1475,26 @@ BOOL APIENTRY DllMain(HANDLE hInstance, DWORD  ul_reason_for_call, LPVOID lpRese
 
 	return TRUE;
 }
+
+//template<auto namespce , auto annotation>
+//consteval auto find_functions_with_annotations() -> std::vector<std::meta::info>
+//{
+//	auto funcs = std::vector<std::meta::info> { };
+//	constexpr auto ctx = std::meta::access_context::current();
+//	template for (constexpr auto func : std::define_static_arrat(std::meta::members_of(namespce, ctx)))
+//	{
+//		if constexpr (std::meta::is_function(func))
+//		{
+//			constexpr auto anno =
+//				std::define_static_array(std::meta::annotations_of_with_type(func, annotation));
+//
+//			if constexpr (!std::ranges::empty(annotations)) {
+//				funcs.push_back(func);
+//			}
+//		}
+//	}
+//
+//	return funcs;
+//}
+
+//static constexpr auto to_patch_func = std::define_static_array(find_functions_with_annotations< ^ ^::, ^^ ? ? ? >> ());

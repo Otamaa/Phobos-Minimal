@@ -2984,9 +2984,19 @@ DEFINE_FUNCTION_JUMP(LJMP, 0x459ED0, FakeBuildingClass::__GetUIName)
 		  {
 			  const auto pWarhead = pRulesExt->FirestormWarhead.Get(
 				  RulesClass::Instance->C4Warhead);
-
+			  auto coordVic = pVictim->GetCoords();
 			  auto damage = pVictim->Health;
-			  pVictim->ReceiveDamage(&damage, 0, pWarhead, pThis, true, true, pThis->Owner);
+			  const auto res = pVictim->ReceiveDamage(&damage, 0, pWarhead, pThis, true, true, pThis->Owner);
+
+			  if (res == DamageState::NowDead && FakeRulesClass::Instance->DefaultFirestormExplosionSystem) {
+				  for (int i = 0; i < Math::abs(ScenarioClass::Instance->Random.Random() % 3) + 7; i++) {
+					  ParticleSystemClass* psys = GameCreate<ParticleSystemClass>(FakeRulesClass::Instance->DefaultFirestormExplosionSystem,
+						  coordVic,
+						  NULL,
+						  pVictim);
+					  psys->TimeToDie = true;
+				  }
+			  }
 		  }
 
 		  auto const& pType = (pVictim->GetHeight() < 100)

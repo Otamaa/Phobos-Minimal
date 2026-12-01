@@ -433,7 +433,10 @@ ASMJIT_PATCH(0x689669, ScenarioClass_Load_Suffix, 0x6)
 		PhobosStreamReader Reader(Stm);
 
 		if (Reader.Expect(ScenarioExtData::Canary) && Reader.RegisterChange(buffer))
+		{
 			buffer->LoadFromStream(Reader);
+			buffer->PendingLighting = ScenarioLightingState::Load(Reader);
+		}
 	}
 
 	return 0;
@@ -454,6 +457,7 @@ ASMJIT_PATCH(0x68945B, ScenarioClass_Save_Suffix, 0x8)
 	saver.WriteToStream(ScenarioExtData::g_pStm)
 	//) Debug::LogInfo("Faild To Write ScenarioExtData to the Stream ! ")
 		;
+	ScenarioLightingState::Save(writer);
 
 	return 0;
 }

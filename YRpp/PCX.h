@@ -62,6 +62,10 @@ public:
 		WORD TransparentColor = DefaultTransparentColor
 	)
 		{ JMP_THIS(0x6BA580); }
+	
+	// Draw the visible part of a 16-bit PCX using its transparent color key.
+	bool BlitToSurfaceClipped(const Point2D& position, const RectangleStruct& bounds, DSurface* pTarget, BSurface* pPCX, WORD transparentColor = DefaultTransparentColor);
+
 public:
 
   	PCXImages(){

@@ -82,7 +82,7 @@ public:
 	virtual bool vt_entry_04()
 		{ return 0; }
 
-	virtual bool vt_entry_08()
+	virtual bool IsCooperative()
 		{ return 0; }
 
 	virtual bool vt_entry_0C(DWORD dwUnk)
@@ -198,16 +198,16 @@ public:
 	virtual void vt_entry_9C()
 		{ }
 
-	virtual void vt_entry_A0(DWORD dwUnk)
+	virtual void PrepareGameResult(bool playerWon)
 		{ }
 
-	virtual void vt_entry_A4(DWORD dwUnk)
+	virtual void OnGameResult(bool won)
 		{ }
 
-	virtual bool vt_entry_A8()
+	virtual bool OnMatchEnd()
 		{ return 0; }
 
-	virtual void vt_entry_AC()
+	virtual void SetupRematch()
 		{ }
 
 	virtual void vt_entry_B0()
@@ -483,39 +483,11 @@ struct MPlayerScoreType
 static_assert(sizeof(MPlayerScoreType) == 0x70,   "MPlayerScoreType wrong size");
 #pragma pack(pop)
 
+#include <CoopCampaignProgress.h>
+
 class MPCooperative : public MPGameModeClass
 {
-	class CoopCampaignClass
-	{
-		CoopCampaignClass()
-		{ JMP_THIS(0x49B610); }
-
-		char field__0;
-		char gap_1[19];
-		int House1;
-		int Color1;
-		char field_bool_1C;
-		PROTECTED_PROPERTY(char, gap_1D[19])
-		int House2;
-		int Color2;
-		int CurrentMap;
-		int field_3C;
-		int field_40;
-		int CampaignType;
-		int Kills1;
-		int Kills2;
-		int Built1;
-		int Built2;
-		int Lost1;
-		int Lost2;
-		int Score1;
-		int Score2;
-		int Time;
-		char field_bool_6C;
-		PROTECTED_PROPERTY(char, gap_6D[1])
-		int field_6E;
-	};
-
+	CoopCampaignProgress* CampaignProgress;
 
 	//Constructor
 	MPCooperative(wchar_t **CSFTitle, wchar_t **CSFTooltip, char **INIFileName, char **mapfilter, bool AIAllowed, int MPModeIndex)
