@@ -747,6 +747,12 @@ void SpawnerMain::GameConfigs::Init() {
 		// Moved to a hook to allow conditional toggling of Special house's alliances.
 	}
 
+	// Skip negative starting points before using them as waypoint indices.
+	Patch::Apply_RAW(0x5D6C18, { // MPGameModeClass::StartingPositionsToHouseBaseCells
+		0x83, 0xFE, 0x00, // cmp esi, 0
+		0x7C, 0x19        // jl 0x5D6C36
+	});
+
 	{ // NetHack
 		Patch::Apply_CALL(0x7B3D75, NetHack::SendTo);   // UDPInterfaceClass::Message_Handler
 		Patch::Apply_CALL(0x7B3EEC, NetHack::RecvFrom); // UDPInterfaceClass::Message_Handler
