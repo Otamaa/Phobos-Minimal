@@ -95,6 +95,7 @@ SpawnerMain::GameConfigs::GameConfigs()
 	, Tournament { 0 }
 	, WOLGameID { 0xDEADBEEF }
 	, ScenarioName { "spawnmap.ini" }
+	, MapID { "" }
 	, MapHash { "" }
 	, UIMapName { L"" }
 	, ReadMissionSection { false }
@@ -582,6 +583,9 @@ void SpawnerMain::GameConfigs::LoadFromINIFile(CCINIClass* pINI)
 			WOLGameID = pINI->ReadInteger(GameStrings::Settings(), "GameID", WOLGameID);
 			/* ScenarioName*/
 			pINI->ReadString(GameStrings::Settings(), GameStrings::Scenario(), ScenarioName, ScenarioName, sizeof(ScenarioName));
+			/* MapID          */ 
+			pINI->ReadString(GameStrings::Settings(), "MapID", "", MapID, sizeof(MapID));
+
 			/* MapHash*/
 			pINI->ReadString(GameStrings::Settings(), "MapHash", MapHash, MapHash, sizeof(MapHash));
 			ReadMissionSection = pINI->ReadBool(GameStrings::Settings(), "ReadMissionSection", ReadMissionSection);
@@ -640,6 +644,28 @@ void SpawnerMain::GameConfigs::LoadFromINIFile(CCINIClass* pINI)
 	// Custom Mixes
 	ReadListFromSection(pINI, "PreloadMixes", PreloadMixes);
 	ReadListFromSection(pINI, "PostloadMixes", PostloadMixes);
+}
+
+bool SpawnerMain::GameConfigs::GetMapNameFromMapID(char* pBuffer, std::size_t bufferSize) const
+{
+	if (!pBuffer || bufferSize == 0)
+		return false;
+
+	std::string_view mapID { this->MapID };
+	const auto separator = mapID.find_last_of("/\\");
+	if (separator != std::string_view::npos)
+		mapID.remove_prefix(separator + 1);
+
+	const auto mapName = mapID.substr(0, mapID.find_last_of('.'));
+	if (mapName.empty() || mapName.size() >= bufferSize)
+	{
+		pBuffer[0] = '\0';
+		return false;
+	}
+
+	mapName.copy(pBuffer, mapName.size());
+	pBuffer[mapName.size()] = '\0';
+	return true;
 }
 
 void SpawnerMain::GameConfigs::PlayerConfig::LoadFromINIFile(CCINIClass* pINI, int index)
@@ -701,7 +727,7 @@ void SpawnerMain::GameConfigs::Init() {
 
 	//SpawnerMain::GameConfigs::m_Ptr = std::make_unique<SpawnerMain::GameConfigs>();
 
-	GameConfig file { "SPAWN.INI" };
+	GameConfig file { SpawnerMain::SpawnerFileName };
 	file.OpenINIAction([&file](CCINIClass* pFile) {
 		Debug::LogInfo("SpawnerMain::GameConfigs::Init Reading file {}", file.filename());
 		SpawnerMain::GameConfigs::m_Ptr.LoadFromINIFile(pFile);
@@ -731,8 +757,12 @@ void SpawnerMain::GameConfigs::Init() {
 	}
 
 	{ // Cooperative
-		Patch::Apply_LJMP(0x553321, 0x5533C5); // LoadProgressMgr_Draw_CooperativeDescription
+		// PrepareGameResult needs campaign progress in co-op and is a no-op in the other modes.
 		Patch::Apply_LJMP(0x55D0DF, 0x55D0E8); // AuxLoop_Cooperative_EndgameCrashFix
+
+		// Bypass IsCooperative so LAN or Internet co-op show the multiplayer score screen.
+		Patch::Apply_LJMP(0x685858, 0x68586C); // Do_Win
+		Patch::Apply_LJMP(0x685FA2, 0x685FB6); // Do_Lose
 	}
 
 	// Set ConnTimeout
@@ -1664,7 +1694,7 @@ ASMJIT_PATCH(0x686D46, ReadNextScenarioINI_Mission_ININame, 0x5)
 
 	if (SpawnerMain::GameConfigs::m_Ptr.ReadMissionSection)
 	{
-		pFile->SetFileName("SPAWN.INI");
+		pFile->SetFileName(SpawnerMain::SpawnerFileName);
 		return 0x686D57;
 	}
 
@@ -1677,7 +1707,7 @@ ASMJIT_PATCH(0x65F57F, BriefingDialog_Mission_ININame, 0x6)
 
 	if (SpawnerMain::GameConfigs::m_Ptr.ReadMissionSection)
 	{
-		pFile->SetFileName("SPAWN.INI");
+		pFile->SetFileName(SpawnerMain::SpawnerFileName);
 		return 0x65F58F;
 	}
 
@@ -1690,11 +1720,33 @@ ASMJIT_PATCH(0x65F57F, BriefingDialog_Mission_ININame, 0x6)
 // the others stop acknowledging global messages once they reach the frame sync, so the first player
 // stalls on every callback - 10 to 20 seconds - while everyone else waits. The messages only drive
 // the loading bars and stay queued; the frame sync is what holds the start, so skip the wait.
-DEFINE_HOOK(0x69B01A, SessionClass_Callback_NoProgressWaitOnLoad, 0x5)
+ASMJIT_PATCH(0x69B01A, SessionClass_Callback_NoProgressWaitOnLoad, 0x5)
 {
 	enum { SkipWait = 0x69B148 };
 
 	return SpawnerMain::GameConfigs::m_Ptr.LoadSaveGame
 		? SkipWait
 		: 0;
+}
+
+#include <CoopCampaignTypeClass.h>
+#include <CoopCampaignClass.h>
+
+// Fall back to the original map name when the co-op lookup cannot find spawnmap.ini.
+ASMJIT_PATCH(0x55334C, LoadProgressMgr_Draw_FindCooperativeDescription, 0x7)
+{
+	enum { Continue = 0x0, SkipCooperativeDescription = 0x5533C5 };
+	LEA_STACK(CoopCampaignTypeClass**, ppCampaign, STACK_OFFSET(0x18, 0x0));
+
+	if (*ppCampaign)
+		return Continue;
+
+	char scenarioName[sizeof(SpawnerMain::GameConfigs::m_Ptr.MapID)] = "";
+	if (!SpawnerMain::GameConfigs::m_Ptr.GetMapNameFromMapID(scenarioName, sizeof(scenarioName)))
+		return SkipCooperativeDescription;
+
+	if (!CoopCampaignClass::Instance->FindScenarioExact(scenarioName, ppCampaign) || !*ppCampaign)
+		return SkipCooperativeDescription;
+
+	return Continue;
 }

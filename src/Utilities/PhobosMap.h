@@ -157,22 +157,22 @@ public:
 			;
 	}
 
-	COMPILETIMEEVAL [[nodiscard]] auto begin() noexcept
+	COMPILETIMEEVAL auto begin() noexcept
 	{
 		return values.begin();
 	}
 
-	COMPILETIMEEVAL [[nodiscard]] auto begin() const noexcept
+	COMPILETIMEEVAL auto begin() const noexcept
 	{
 		return values.begin();
 	}
 
-	COMPILETIMEEVAL [[nodiscard]] auto end() noexcept
+	COMPILETIMEEVAL auto end() noexcept
 	{
 		return values.end();
 	}
 
-	COMPILETIMEEVAL [[nodiscard]] auto end() const noexcept
+	COMPILETIMEEVAL auto end() const noexcept
 	{
 		return values.end();
 	}

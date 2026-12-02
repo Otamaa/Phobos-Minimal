@@ -34,6 +34,28 @@
 #include <Helpers\EnumFlags.h>
 #include <GeneralDefinitions.h>
 
+enum class AEFlag : size_t
+{
+	Cloakable = 0,
+	ForceDecloak,
+	DisableWeapons,
+	DisableSelfHeal,
+	HasRangeModifier,
+	HasTint,
+	HasOnFireDiscardables,
+	HasOnDamageDiscardables,
+	HasExtraWarheads,
+	HasFeedbackWeapon,
+	HasOwnerChangeDiscardables,
+	ReflectDamage,
+	Untrackable,
+	DisableRadar,
+	DisableSpySat,
+	Unkillable,
+
+	Count // Always stays last!
+};
+
 enum class AutoDeathFlag : int
 {
 	AlreadyDead = -1,

@@ -2004,7 +2004,7 @@ void FakeTacticalClass::_Render(DSurface* pSurface, bool flag, TacticalRenderMod
 				//check are modified to allow more condition that allow techno to be sensed
 				//like ability or AE
 				auto pExt = TechnoExtContainer::Instance.Find(pTech);
-				if (pTech->LocomotorSource && !pExt->AE.flags.Untrackable && !TechnoExtData::IsUntrackable(pTech) && pTech->CurrentlyOnSensor())
+				if (pTech->LocomotorSource && !pExt->AE.flags.Has(AEFlag::Untrackable) && !TechnoExtData::IsUntrackable(pTech) && pTech->CurrentlyOnSensor())
 					((FootClass*)pTech)->draw_dashed_4DC340();
 			}
 

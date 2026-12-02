@@ -23,24 +23,41 @@ void AEProperties::RecalculateSingle(TechnoClass* pTechno, PhobosAttachEffectCla
 
 	bool Cloak = GET_TECHNOTYPE(pTechno)->Cloakable
 		|| pTechno->HasAbility(AbilityType::Cloak)
-		|| pExt->AE.flags.Cloakable;
+		|| pExt->AE.flags.Has(AEFlag::Cloakable);
 	
-	bool forceDecloak = _AEProp->flags.ForceDecloak;
-	bool disableWeapons = _AEProp->flags.DisableWeapons;
-	bool disableSelfHeal = _AEProp->flags.DisableSelfHeal;
-	bool untrackable = _AEProp->flags.Untrackable;
-	bool disableRadar = _AEProp->flags.DisableRadar;
-	bool disableSpySat = _AEProp->flags.DisableSpySat;
-	bool unkillable = _AEProp->flags.Unkillable;
-	bool hasExtraWH = _AEProp->flags.HasExtraWarheads;
-	bool hasFeedbackWeapon = _AEProp->flags.HasFeedbackWeapon;
 
-	bool wasTint = _AEProp->flags.HasTint;
+	auto [forceDecloak,
+		disableWeapons,
+		disableSelfHeal,
+		untrackable,
+		disableRadar,
+		disableSpySat,
+		unkillable,
+		hasExtraWH,
+		hasFeedbackWeapon,
+		wasTint,
+		reflectsDamage,
+		hasOnFireDiscardables,
+		hasOnDamageDiscardables,
+		hasOwnerChangeDiscardables] = _AEProp->flags.GetMany(
+			AEFlag::ForceDecloak,
+			AEFlag::DisableWeapons,
+			AEFlag::DisableSelfHeal,
+			AEFlag::Untrackable,
+			AEFlag::DisableRadar,
+			AEFlag::DisableSpySat,
+			AEFlag::Unkillable,
+			AEFlag::HasExtraWarheads,
+			AEFlag::HasFeedbackWeapon,
+			AEFlag::HasTint,
+			AEFlag::ReflectDamage,
+			AEFlag::HasOnFireDiscardables,
+			AEFlag::HasOnDamageDiscardables,
+			AEFlag::HasOwnerChangeDiscardables
+	);
+
 	bool hasTint = false;
-	bool reflectsDamage = _AEProp->flags.ReflectDamage;
-	bool hasOnFireDiscardables = _AEProp->flags.HasOnFireDiscardables;
-	bool hasOnDamageDiscardables = _AEProp->flags.HasOnDamageDiscardables;
-	bool hasOwnerChangeDiscardables = _AEProp->flags.HasOwnerChangeDiscardables;
+
 	auto extraRangeData = &_AEProp->ExtraRange;
 	auto extraCritData = &_AEProp->ExtraCrit;
 	auto armormultData = &_AEProp->ArmorMultData;
@@ -124,24 +141,24 @@ void AEProperties::RecalculateSingle(TechnoClass* pTechno, PhobosAttachEffectCla
 	_AEProp->ROFMultiplier = ROF_Mult;
 	_AEProp->ReceiveRelativeDamageMult = ReceiveRelativeDamageMult;
 	pTechno->Cloakable = Cloak;
-	_AEProp->flags.HasOwnerChangeDiscardables = hasOwnerChangeDiscardables;
-	*forceDecloakResult |= _AEProp->flags.ForceDecloak = forceDecloak;
-	_AEProp->flags.DisableWeapons = disableWeapons;
-	_AEProp->flags.DisableSelfHeal = disableSelfHeal;
-	_AEProp->flags.Untrackable = untrackable;
-	_AEProp->flags.HasTint = hasTint;
-	_AEProp->flags.ReflectDamage = reflectsDamage;
-	_AEProp->flags.HasOnFireDiscardables = hasOnFireDiscardables;
-	_AEProp->flags.HasOnDamageDiscardables = hasOnDamageDiscardables;
-	_AEProp->flags.Unkillable = unkillable;
-	_AEProp->flags.HasExtraWarheads = hasExtraWH;
-	_AEProp->flags.HasFeedbackWeapon = hasFeedbackWeapon;
+	_AEProp->flags.SetWith(AEFlag::HasOwnerChangeDiscardables, hasOwnerChangeDiscardables);
+	*forceDecloakResult |= _AEProp->flags.ExchangeWith(AEFlag::ForceDecloak, forceDecloak);
+	_AEProp->flags.SetWith(AEFlag::DisableWeapons, disableWeapons);
+	_AEProp->flags.SetWith(AEFlag::DisableSelfHeal, disableSelfHeal);
+	_AEProp->flags.SetWith(AEFlag::Untrackable, untrackable);
+	_AEProp->flags.SetWith(AEFlag::HasTint, hasTint);
+	_AEProp->flags.SetWith(AEFlag::ReflectDamage, reflectsDamage);
+	_AEProp->flags.SetWith(AEFlag::HasOnFireDiscardables, hasOnFireDiscardables);
+	_AEProp->flags.SetWith(AEFlag::HasOnDamageDiscardables, hasOnDamageDiscardables);
+	_AEProp->flags.SetWith(AEFlag::Unkillable, unkillable);
+	_AEProp->flags.SetWith(AEFlag::HasExtraWarheads, hasExtraWH);
+	_AEProp->flags.SetWith(AEFlag::HasFeedbackWeapon, hasFeedbackWeapon);
 
-	if (((bool)_AEProp->flags.DisableRadar != disableRadar) || ((bool)_AEProp->flags.DisableSpySat != disableSpySat))
+	if (((bool)_AEProp->flags.ExchangeWith(AEFlag::DisableRadar, disableRadar)) || ((bool)_AEProp->flags.ExchangeWith(AEFlag::DisableSpySat, disableSpySat)))
 		pTechno->Owner->RecheckRadar = true;
 
-	_AEProp->flags.DisableRadar = disableRadar;
-	_AEProp->flags.DisableSpySat = disableSpySat;
+	_AEProp->flags.SetWith(AEFlag::DisableRadar, disableRadar);
+	_AEProp->flags.SetWith(AEFlag::DisableSpySat, disableSpySat);
 
 	if (pTechno->AbstractFlags & AbstractFlags::Foot)
 		((FootClass*)pTechno)->SpeedMultiplier = Speed_Mult;
@@ -181,7 +198,7 @@ void AEProperties::Recalculate(TechnoClass* pTechno)
 
 	bool Cloak = GET_TECHNOTYPE(pTechno)->Cloakable
 		|| pTechno->HasAbility(AbilityType::Cloak)
-		|| pExt->AE.flags.Cloakable;
+		|| pExt->AE.flags.Has(AEFlag::Cloakable);
 
 	bool forceDecloak = false;
 	bool disableWeapons = false;
@@ -193,7 +210,7 @@ void AEProperties::Recalculate(TechnoClass* pTechno)
 	bool hasExtraWH = false;
 	bool hasFeedbackWeapon = false;
 
-	bool wasTint = _AEProp->flags.HasTint;
+	bool wasTint = _AEProp->flags.Has(AEFlag::HasTint);
 	bool hasTint = false;
 	bool reflectsDamage = false;
 	bool hasOnFireDiscardables = false;
@@ -351,24 +368,24 @@ void AEProperties::Recalculate(TechnoClass* pTechno)
 	_AEProp->ROFMultiplier = ROF_Mult;
 	_AEProp->ReceiveRelativeDamageMult = ReceiveRelativeDamageMult;
 	pTechno->Cloakable = Cloak;
-	_AEProp->flags.HasOwnerChangeDiscardables = hasOwnerChangeDiscardables;
-	_AEProp->flags.ForceDecloak = forceDecloak;
-	_AEProp->flags.DisableWeapons = disableWeapons;
-	_AEProp->flags.DisableSelfHeal = disableSelfHeal;
-	_AEProp->flags.Untrackable = untrackable;
-	_AEProp->flags.HasTint = hasTint;
-	_AEProp->flags.ReflectDamage = reflectsDamage;
-	_AEProp->flags.HasOnFireDiscardables = hasOnFireDiscardables;
-	_AEProp->flags.HasOnDamageDiscardables = hasOnDamageDiscardables;
-	_AEProp->flags.Unkillable = unkillable;
-	_AEProp->flags.HasExtraWarheads = hasExtraWH;
-	_AEProp->flags.HasFeedbackWeapon = hasFeedbackWeapon;
+	_AEProp->flags.SetWith(AEFlag::HasOwnerChangeDiscardables, hasOwnerChangeDiscardables);
+	_AEProp->flags.SetWith(AEFlag::ForceDecloak, forceDecloak);
+	_AEProp->flags.SetWith(AEFlag::DisableWeapons, disableWeapons);
+	_AEProp->flags.SetWith(AEFlag::DisableSelfHeal, disableSelfHeal);
+	_AEProp->flags.SetWith(AEFlag::Untrackable, untrackable);
+	_AEProp->flags.SetWith(AEFlag::HasTint, hasTint);
+	_AEProp->flags.SetWith(AEFlag::ReflectDamage, reflectsDamage);
+	_AEProp->flags.SetWith(AEFlag::HasOnFireDiscardables, hasOnFireDiscardables);
+	_AEProp->flags.SetWith(AEFlag::HasOnDamageDiscardables, hasOnDamageDiscardables);
+	_AEProp->flags.SetWith(AEFlag::Unkillable, unkillable);
+	_AEProp->flags.SetWith(AEFlag::HasExtraWarheads, hasExtraWH);
+	_AEProp->flags.SetWith(AEFlag::HasFeedbackWeapon, hasFeedbackWeapon);
 
-	if (((bool)_AEProp->flags.DisableRadar != disableRadar) || ((bool)_AEProp->flags.DisableSpySat != disableSpySat))
+	if (((bool)_AEProp->flags.ExchangeWith(AEFlag::DisableRadar, disableRadar)) || ((bool)_AEProp->flags.ExchangeWith(AEFlag::DisableSpySat, disableSpySat)))
 		pTechno->Owner->RecheckRadar = true;
 
-	_AEProp->flags.DisableRadar = disableRadar;
-	_AEProp->flags.DisableSpySat = disableSpySat;
+	_AEProp->flags.SetWith(AEFlag::DisableRadar, disableRadar);
+	_AEProp->flags.SetWith(AEFlag::DisableSpySat, disableSpySat);
 
 	if (pTechno->AbstractFlags & AbstractFlags::Foot)
 		((FootClass*)pTechno)->SpeedMultiplier = Speed_Mult;

@@ -182,13 +182,13 @@ void TintColors::GetTints(TechnoClass* pOwner, int* tintColor, int* intensity)
 	thetint.Reset();
 
 	// bail out early if no custom tint is applied.
-	if (!hasTechnoTint && !pOwnerExt->AE.flags.HasTint && !hasShieldTint)
+	if (!hasTechnoTint && !pOwnerExt->AE.flags.Has(AEFlag::HasTint) && !hasShieldTint)
 		return;
 
 	if (hasTechnoTint)
 		thetint.Calculate(pTypeExt->Tint.Color, static_cast<int>(pTypeExt->Tint.Intensity * 1000), pTypeExt->Tint.VisibleToHouses);
 
-	if (pOwnerExt->AE.flags.HasTint) {
+	if (pOwnerExt->AE.flags.Has(AEFlag::HasTint)) {
 		struct CumulativeTint {
 			ColorStruct Color;
 			double Intensity;
@@ -506,7 +506,7 @@ bool TechnoExtData::HasWeaponsDisabled(TechnoClass* pThis)
 	if (pThisExt->DisableWeaponTimer.InProgress())
 		return true;
 
-	if (pThisExt->AE.flags.DisableWeapons)
+	if (pThisExt->AE.flags.Has(AEFlag::DisableWeapons))
 		return true;
 
 	return false;
@@ -515,17 +515,15 @@ bool TechnoExtData::HasWeaponsDisabled(TechnoClass* pThis)
 FireError TechnoExtData::GetFireErrorIgnoreDisableWeapons(TechnoClass* pThis, AbstractClass* pTarget, int weaponIndex, bool ignoreRange)
 {
 	auto const pExt = TechnoExtContainer::Instance.Find(pThis);
-	bool const disableWeapons = pExt->AE.flags.DisableWeapons;
+	bool const disableWeapons = pExt->AE.flags.Exchange<false>(AEFlag::DisableWeapons);
 	int timeLeft = 0;
-
-	pExt->AE.flags.DisableWeapons = false;
 
 	timeLeft = pExt->DisableWeaponTimer.GetTimeLeft();
 	pExt->DisableWeaponTimer.Stop();
 
 	auto const fireError = pThis->GetFireError(pTarget, weaponIndex, ignoreRange);
 	
-	pExt->AE.flags.DisableWeapons = disableWeapons;
+	pExt->AE.flags.SetWith(AEFlag::DisableWeapons, disableWeapons);
 
 	if (timeLeft > 0)
 		pExt->DisableWeaponTimer.Start(timeLeft);
@@ -1308,7 +1306,7 @@ bool NOINLINE TechnoExtData::IsCloakable(TechnoClass* pThis, bool allowPassive)
 	auto pExt = TechnoExtContainer::Instance.Find(pThis);
 
 	// object disallowed from cloaking
-	if (!pTypeExt->CloakAllowed || pExt->AE.flags.ForceDecloak)
+	if (!pTypeExt->CloakAllowed || pExt->AE.flags.Has(AEFlag::ForceDecloak))
 	{
 		return false;
 	}

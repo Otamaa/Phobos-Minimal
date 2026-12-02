@@ -587,7 +587,7 @@ ASMJIT_PATCH(0x6F3F43, TechnoClass_Init, 6)
 		TechnoExtData::InitializeUnitIdleAction(pThis, pType);
 
 		pExt->InitPassiveAcquireMode();
-		if (!pExt->AE.flags.HasTint && pExt->CurrentShieldType)
+		if (!pExt->AE.flags.Has(AEFlag::HasTint) && pExt->CurrentShieldType)
 			pExt->Tints.Update();
 
 		R->EAX(pType);

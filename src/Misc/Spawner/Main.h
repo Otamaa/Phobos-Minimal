@@ -31,6 +31,8 @@ class CCINIClass;
 class EventClass;
 struct SpawnerMain
 {
+	static constexpr char SpawnerFileName[] = "SPAWN.INI";
+
 	struct Configs {
 		static bool Enabled; // false
 		static bool Active; //false
@@ -152,6 +154,7 @@ struct SpawnerMain
 		int  Tournament;
 		DWORD WOLGameID;
 		char ScenarioName[260];
+		char MapID[260];
 		char MapHash[0xff];
 		wchar_t UIMapName[45];
 		bool ReadMissionSection;
@@ -205,6 +208,7 @@ struct SpawnerMain
 		~GameConfigs() = default;
 
 		void LoadFromINIFile(CCINIClass* pINI);
+		bool GetMapNameFromMapID(char* pBuffer, std::size_t bufferSize) const;
 	};
 
 	static std::list<MixFileClass*> LoadedMixFiles;

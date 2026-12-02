@@ -1984,3 +1984,30 @@ bool PCXImages::BlitToSurfaceClipped(const Point2D& position, const RectangleStr
 	pTarget->Unlock();
 	return true;
 }
+
+#include <CoopCampaignClass.h>
+
+bool CoopCampaignClass::FindScenarioExact(const char* pScenarioName, CoopCampaignTypeClass** ppCampaign)
+{
+	int campaignCount = 0;
+	if (!this->GetCampaignCount(&campaignCount) || !this->Campaigns)
+		return false;
+
+	for (int campaignIndex = 0; campaignIndex < campaignCount; ++campaignIndex)
+	{
+		auto pCampaign = &this->Campaigns[campaignIndex];
+		if (!pCampaign->Maps)
+			continue;
+
+		for (int mapIndex = 0; mapIndex < pCampaign->MapCount; ++mapIndex)
+		{
+			if (_stricmp(pScenarioName, pCampaign->Maps[mapIndex].ScenarioName) == 0)
+			{
+				*ppCampaign = pCampaign;
+				return true;
+			}
+		}
+	}
+
+	return false;
+}

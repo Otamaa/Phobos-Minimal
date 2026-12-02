@@ -556,6 +556,7 @@
     <ClCompile Include="src\Phobos.UI.cpp" />
     <ClCompile Include="src\PhobosSaveVersionInfo.cpp" />
     <ClCompile Include="src\Utilities\Anchor.cpp" />
+    <ClCompile Include="src\Utilities\BitFlags.cpp" />
     <ClCompile Include="src\Utilities\Cast.cpp" />
     <ClCompile Include="src\Utilities\Container.cpp" />
     <ClCompile Include="src\Utilities\CSFText.cpp" />
@@ -1040,6 +1041,7 @@
     <ClInclude Include="src\res\Reshade.Resource.h" />
     <ClInclude Include="src\Utilities\Anchor.h" />
     <ClInclude Include="src\Utilities\Arc.h" />
+    <ClInclude Include="src\Utilities\BitFlags.h" />
     <ClInclude Include="src\Utilities\BuildingBrackedPositionData.h" />
     <ClInclude Include="src\Utilities\Cast.h" />
     <ClInclude Include="src\Utilities\CompressedStream.h" />

@@ -200,7 +200,7 @@ ASMJIT_PATCH(0x70173B , TechnoClass_SetOwningHouse_AfterHouseWasSet, 0x5)
 			auto pExt = TechnoExtContainer::Instance.Find(pMe);
 
 			if (pTypeExt->Death_Method != KillMethod::None ||
-				pExt->AE.flags.HasOwnerChangeDiscardables || pTypeExt->Convert_HumanToComputer.Get() || pTypeExt->Convert_ComputerToHuman.Get())
+				pExt->AE.flags.Has(AEFlag::HasOwnerChangeDiscardables) || pTypeExt->Convert_HumanToComputer.Get() || pTypeExt->Convert_ComputerToHuman.Get())
 			{
 				IgnoreRevertOnExit = pMe ? FootExtContainer::Instance.Find(pMe)->IsOwnerChangeFromRevertOnExit : false;
 				I_am_human = pThis->Owner->IsControlledByHuman();
@@ -267,7 +267,7 @@ ASMJIT_PATCH(0x7015EB, TechnoClass_SetOwningHouse_UpdateTracking, 0x7)
 	bool hasTransporter = false;
 
 	if (pTypeExt->Death_Method != KillMethod::None
-		|| pExt->AE.flags.HasOwnerChangeDiscardables
+		|| pExt->AE.flags.Has(AEFlag::HasOwnerChangeDiscardables)
 		|| pTypeExt->Convert_HumanToComputer.Get()
 		|| pTypeExt->Convert_ComputerToHuman.Get()) {
 		IgnoreRevertOnExit = pFoot ? FootExtContainer::Instance.Find(pFoot)->IsOwnerChangeFromRevertOnExit : false;
@@ -356,7 +356,7 @@ ASMJIT_PATCH(0x7015EB, TechnoClass_SetOwningHouse_UpdateTracking, 0x7)
 
 	SidebarClass::Instance->OnTechnoDestroyed(pThis);
 	OldOwner = pThis->Owner;
-	if (pExt->AE.flags.HasOwnerChangeDiscardables)
+	if (pExt->AE.flags.Has(AEFlag::HasOwnerChangeDiscardables))
 	{
 		for (const auto& attachEffect : pExt->PhobosAE)
 		{

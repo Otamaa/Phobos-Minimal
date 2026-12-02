@@ -718,7 +718,7 @@ DamageState __fastcall FakeTechnoClass::__Take_Damage(TechnoClass* pThis,
 	}
 
 	const bool unkillable =
-		!pWHExt->CanKill || pExt->AE.flags.Unkillable;
+		!pWHExt->CanKill || pExt->AE.flags.Has(AEFlag::Unkillable);
 
 	if (!ignoreDefenses) {
 		*damage = TechnoExtData::CalculateBlockDamage(pThis, source, damage, warhead);

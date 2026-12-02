@@ -41,6 +41,10 @@ public:
 	bool FindScenario(const char* pScenarioName, CoopCampaignTypeClass** ppCampaign)
 	{ JMP_THIS(0x49E400); }
 
+	// Matches the full scenario name case-insensitively.
+	// The game's FindScenario compares only the prefix up to the length of the registered name.
+	bool FindScenarioExact(const char* pScenarioName, CoopCampaignTypeClass** ppCampaign);
+
 	// Reads the campaign definitions from CoopCampMD.ini.
 	void LoadCampaignDefinitions()
 	{ JMP_THIS(0x49DB00); }

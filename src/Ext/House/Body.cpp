@@ -4229,7 +4229,7 @@ bool FakeHouseClass::_ComputeRawRadarAvailability()
 		if (!building->IsOnMap)
 			continue;
  
-		if (TechnoExtContainer::Instance.Find(building)->AE.flags.DisableRadar)
+		if (TechnoExtContainer::Instance.Find(building)->AE.flags.Has(AEFlag::DisableRadar))
 			continue;
  
 		const auto pBldExt = building->_GetExtData();
@@ -4457,7 +4457,7 @@ void FakeHouseClass::_UpdateSpySat()
 				if (IsSpysatActulallyAllowed && !Spysat)
 				{
 					//only pick avaible spysat
-					if (!TechnoExtContainer::Instance.Find(pBld)->AE.flags.DisableSpySat)
+					if (!TechnoExtContainer::Instance.Find(pBld)->AE.flags.Has(AEFlag::DisableSpySat))
 					{
 						const bool IsSpySatPowered = !pTypeExt->SpySat_RequirePower || Online;
 						if ((*begin)->SpySat && !Jammered && IsSpySatPowered)

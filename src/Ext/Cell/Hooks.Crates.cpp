@@ -979,7 +979,7 @@ Powerup Crate_EvaluateMultiplayerReward(Powerup data, FootClass* pCollector,
 	{
 		if (!GET_TECHNOTYPEEXT(pCollector)->CloakAllowed
 			|| pCollector->CanICloakByDefault()
-			|| TechnoExtContainer::Instance.Find(pCollector)->AE.flags.Cloakable)
+			|| TechnoExtContainer::Instance.Find(pCollector)->AE.flags.Has(AEFlag::Cloakable))
 		{
 			data = Powerup::Money;
 		}
@@ -1395,7 +1395,7 @@ CollectResult Crate_Handle_Cloak(const CrateContext& ctx)
 		const auto place = ctx.locSound - pTechno->GetCoords();
 		if ((int)place.Length() < RulesClass::Instance->CrateRadius)
 		{
-			TechnoExtContainer::Instance.Find(pTechno)->AE.flags.Cloakable = true;
+			TechnoExtContainer::Instance.Find(pTechno)->AE.flags.Set<true>(AEFlag::Cloakable);
 			AEProperties::Recalculate(pTechno);
 		}
 	}

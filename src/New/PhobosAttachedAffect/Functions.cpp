@@ -382,7 +382,7 @@ void PhobosAEFunctions::ApplyReflectDamage(TechnoClass* pThis , int* pDamage , T
 	auto pExt = TechnoExtContainer::Instance.Find(pThis);
 	const auto pWHExt = WarheadTypeExtContainer::Instance.Find(pWH);
 
-	if ((pExt->AE.flags.ReflectDamage && *pDamage > 0 && pAttacker && pAttacker->IsAlive) || pExt->AE.flags.HasOnDamageDiscardables) {
+	if ((pExt->AE.flags.Has(AEFlag::ReflectDamage) && *pDamage > 0 && pAttacker && pAttacker->IsAlive) || pExt->AE.flags.Has(AEFlag::HasOnDamageDiscardables)) {
 		for (auto& attachEffect : pExt->PhobosAE) {
 
 			if (!attachEffect || !attachEffect->IsActive())
@@ -393,7 +393,7 @@ void PhobosAEFunctions::ApplyReflectDamage(TechnoClass* pThis , int* pDamage , T
 
 			auto const pType = attachEffect->GetType();
 
-			if((pExt->AE.flags.ReflectDamage && *pDamage > 0 && pAttacker && pAttacker->IsAlive)){
+			if((pExt->AE.flags.Has(AEFlag::ReflectDamage) && *pDamage > 0 && pAttacker && pAttacker->IsAlive)){
 				if (pType->ReflectDamage &&
 					!(pType->ReflectDamage_Chance.isset() && 
 						Math::abs(pType->ReflectDamage_Chance.Fetch()) < ScenarioClass::Instance->Random.RandomDouble())
@@ -455,7 +455,7 @@ void PhobosAEFunctions::ApplyReflectDamage(TechnoClass* pThis , int* pDamage , T
 				}
 			}
 	
-			if (pExt->AE.flags.HasOnDamageDiscardables 
+			if (pExt->AE.flags.Has(AEFlag::HasOnDamageDiscardables)
 				&& (pType->DiscardOn & DiscardCondition::ReceivedDamage) != DiscardCondition::None
 				&& EnumFunctions::CanTargetHouse(pType->DiscardOn_ReceivedDamage_AffectsHouse, pThis->Owner, pAttacker_House))
 			{

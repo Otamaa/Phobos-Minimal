@@ -347,7 +347,7 @@ BulletClass* __fastcall FakeTechnoClass::__Fire_At(
 	// W1: Replaces §SUICIDE.  Handles AE discardables, DelayedFire, Suicide,
 	//     OnlyAttacker, AttachEffect.  Returns 0x6FDE0E or 0x6FDE03.
 	{
-		if (pExt->AE.flags.HasOnFireDiscardables)
+		if (pExt->AE.flags.Has(AEFlag::HasOnFireDiscardables))
 			for (auto& ae : pExt->PhobosAE)
 				if (ae && !ae->ShouldBeDiscarded) ae->DiscardOnFire();
 
@@ -1103,7 +1103,7 @@ BulletClass* __fastcall FakeTechnoClass::__Fire_At(
 					return pBullet; //the user are die , just bail
 			}
 
-			if (pExt->AE.flags.HasFeedbackWeapon) {
+			if (pExt->AE.flags.Has(AEFlag::HasFeedbackWeapon)) {
 				for (auto const& pAE : pExt->PhobosAE) {
 
 					if (!pAE || !pAE->IsActive()) continue;
