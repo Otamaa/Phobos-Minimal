@@ -1074,6 +1074,7 @@
     <ClInclude Include="src\Utilities\ClassInterfaces.h" />
     <ClInclude Include="src\Utilities\LambdaFunctionArgCount.h" />
     <ClInclude Include="src\Utilities\MapPathCellElement.h" />
+    <ClInclude Include="src\Utilities\MinHeap.h" />
     <ClInclude Include="src\Utilities\MultiBoolFixedArray.h" />
     <ClInclude Include="src\Utilities\NullableCSF.h" />
     <ClInclude Include="src\Utilities\NullableDefaultRegistry.h" />

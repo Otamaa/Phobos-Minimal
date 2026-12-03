@@ -146,6 +146,7 @@ struct SpawnerMain
 		int AutoSaveInterval;
 		int NextAutoSaveNumber;
 		bool ShowMPSaveGameButton;
+		bool DisableSaveLoad;
 
 		// Scenario Options
 		int  Seed;
@@ -219,6 +220,11 @@ struct SpawnerMain
 	static void ReadRA2MDConfig(); // Early load settings from ra2md
 	static void ApplyStaticOptions(); // Apply all the settings
 	static void Announce_Master();
+
+	static COMPILETIMEEVAL bool IsDisableSaveLoadEnabled()
+	{
+		return !GameConfigs::m_Ptr.LoadSaveGame && (GameConfigs::m_Ptr.DisableSaveLoad);
+	}
 
 	static COMPILETIMEEVAL Configs* GetMainConfigs() {
 		return &Configs::m_Ptr;

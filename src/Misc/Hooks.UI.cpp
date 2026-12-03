@@ -813,10 +813,42 @@ ASMJIT_PATCH(0x61DA6B, TrackbarMsgProc_GetSlideRange, 7)
 
 enum GameOptionsControlID
 {
+	LoadGameButton = 1310,
 	SaveGameButton = 1311,
+	DeleteGameButton = 1312,
 	GameControlsButton = 1313,
-	AbortMissionButton = 1314
+	AbortMissionButton = 1314,
+	ResumeMissionButton = 1670
 };
+
+// Disable the save, load, and delete controls in the pause menu.
+ASMJIT_PATCH(0x4F1834, GameOptionsDialog_DisableSaveLoadButtons, 0x7)
+{
+	if (!SpawnerMain::IsDisableSaveLoadEnabled())
+		return 0;
+
+	GET(HWND, hDialog, EBP);
+
+	if (const auto hLoadButton = Imports::GetDlgItem.invoke()(hDialog, LoadGameButton))
+	{
+		Imports::SendMessageA.invoke()(hLoadButton, WW_SETTEXTW, 0, (LPARAM)StringTable::TryFetchStringOrReturnDefaultIfMissing("GUI:CantLoad", L"Cannot Load"));
+		Imports::EnableWindow.invoke()(hLoadButton, FALSE);
+	}
+
+	if (const auto hSaveButton = Imports::GetDlgItem.invoke()(hDialog, SaveGameButton))
+	{
+		Imports::SendMessageA.invoke()(hSaveButton, WW_SETTEXTW, 0, (LPARAM)StringTable::TryFetchStringOrReturnDefaultIfMissing("GUI:CantSave", L"Cannot Save"));
+		Imports::EnableWindow.invoke()(hSaveButton, FALSE);
+	}
+
+	if (const auto hDeleteButton = Imports::GetDlgItem.invoke()(hDialog, DeleteGameButton))
+	{
+		Imports::SendMessageA.invoke()(hDeleteButton, WW_SETTEXTW, 0, (LPARAM)StringTable::TryFetchStringOrReturnDefaultIfMissing("GUI:CantDel", L"Cannot Delete"));
+		Imports::EnableWindow.invoke()(hDeleteButton, FALSE);
+	}
+
+	return 0;
+}
 
 // Create the button before StandardWndProc registers and formats the controls.
 ASMJIT_PATCH(0x4F11D6, MultiplayerGameOptionsDialog_AddSaveButton, 0x6)

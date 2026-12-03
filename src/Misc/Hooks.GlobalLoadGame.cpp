@@ -1009,8 +1009,12 @@ bool RetFlag(bool flag) // set the DoingLoadGame flag to false
 }
 #include <ProgressScreenClass.h>
 
+
 bool __fastcall Make_Load_Game(const char* file_name, bool)
 {
+	if (SpawnerMain::IsDisableSaveLoadEnabled())
+		return false;
+
 	std::wstring wide_file_name;
 	HRESULT hr;
 

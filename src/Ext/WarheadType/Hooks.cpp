@@ -325,6 +325,17 @@ ASMJIT_PATCH(0x4696CE, BulletClass_Detonate_ImbueLocomotor, 0x6)
 	GET(FootClass* const, pTarget, EDI);
 	const auto pWH = pBullet->WH;
 
+	const auto pTargetUnit = cast_to<UnitClass*, true>(pTarget);
+
+	if (pTargetUnit
+		&& (pTargetUnit->Deploying 
+			|| pTargetUnit->Undeploying 
+			|| (pTargetUnit->Type->IsSimpleDeployer && pTargetUnit->CurrentMission == Mission::Unload)))
+		return SkipGameCode;
+
+	if (pTarget->GetTechnoType()->JumpJet && pTarget->Locomotor && pTarget->Locomotor->Is_Moving_Now())
+		return SkipGameCode;
+
 	LocomotorWarhead = pWH;
 	pBullet->Owner->ImbueLocomotor(pTarget, pWH->Locomotor);
 	LocomotorWarhead = nullptr;

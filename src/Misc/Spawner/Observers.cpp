@@ -23,14 +23,6 @@
 
 #pragma region HouseClass is Observer
 
-// Skip set spawn point for all observers
-ASMJIT_PATCH(0x5D69BF, MPGameMode_AssignStartingPositions_SetObserverSpawn, 0x5)
-{
-	return SpawnerMain::Configs::Enabled
-		? 0x5D69D1
-		: 0;
-}
-
 // Skip score field for all observers
 ASMJIT_PATCH(0x5C98E5, MultiplayerScore_5C98A0_SkipObserverScore, 0x6)
 {

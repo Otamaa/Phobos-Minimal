@@ -864,6 +864,9 @@ HRESULT Put_All_Pointers(LPSTREAM pStm)
 
 bool __fastcall Make_Save_Game(const char* file_name, const wchar_t* descr, bool)
 {
+	if (SpawnerMain::IsDisableSaveLoadEnabled())
+		return false;
+
 	std::wstring wide_file_name;
 	HRESULT hr;
 	bool result = false;
