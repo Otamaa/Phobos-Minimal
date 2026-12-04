@@ -2,7 +2,10 @@
 
 #include <Point2D.h>
 #include <RandomStruct.h>
+#include <GeneralDefinitions.h>
+#include <DirStruct.h>
 #include <array>
+#include <Random3Class.h>
 
 class RandomClass
 {
@@ -68,6 +71,11 @@ protected:
 class Random2Class
 {
 public:
+	enum {
+		TABLE_SIZE = 250,
+		SIGNIFICANT_BITS = 32				// Random number bit significance.
+	};
+
 	static COMPILETIMEEVAL reference<Random2Class, 0x886B88u> const NonCriticalRandomNumber{};
 	static COMPILETIMEEVAL reference<Random2Class, 0x886B88u> const Global{}; // For backward compatibility
 	static COMPILETIMEEVAL reference<std::uint32_t, 0xA8ED94u> const Seed {};
@@ -78,54 +86,13 @@ public:
 
 	//65C6D0
 	COMPILETIMEEVAL explicit Random2Class(std::uint32_t seed) noexcept {
-		static constexpr int    kMixPasses = 4;    // inner loop: 4 passes (ebx 0,4,8,12 < 0x10)
-		static constexpr int    kBitHalf = 16;   // 32-bit split midpoint for avalanche
-		static constexpr size_t kTableSize = 250; // Random2Class::Table capacity
-		static constexpr int    kInitIndex2 = 103; // Initial Index2 offset (empirical Westwood value)
 
-		this->Index1 = 0;
-		this->Index2 = kInitIndex2;
+		Random3Class random(seed, 0);
 
-		for (size_t slotIdx = 0; slotIdx < kTableSize; ++slotIdx)
-		{
-			// BUGFIX: 'runningValue' threads through all 4 inner passes — it is NOT
-			// reset to slotIdx each pass. IDA pseudocode showed a simple per-pass
-			// recompute from slotIdx; assembly confirms esi carries the output of
-			// each pass as the input to the next (0x65C70F mov eax,esi / 0x65C74B mov esi,ecx).
-			int runningValue = static_cast<int>(slotIdx);
-
-			for (int pass = 0; pass < kMixPasses; ++pass)
-			{
-				// XOR running state with the first mixing table constant.
-				const int  mixed = runningValue ^ FirstTable[pass];
-
-				// Split 'mixed' at the 16-bit boundary (SAR 10h in asm → signed).
-				const auto low16 = static_cast<std::uint16_t>(mixed);
-				const int  high16 = mixed >> kBitHalf;
-
-				// Three multiplies: high²,  high×low (cross),  low²
-				const int highSq = high16 * high16;
-				const int crossProd = high16 * static_cast<int>(low16);
-				const int lowSq = static_cast<int>(low16) * static_cast<int>(low16);
-
-				// Squaring mix: (~high² + low²), then bit-swap the two halves.
-				const int squareMix = (~highSq) + lowSq;
-				const int folded = (squareMix << kBitHalf) | (squareMix >> kBitHalf);
-
-				// Inject second table constant via XOR, then ADD crossProd.
-				// BUGFIX: assembly uses ADD at 0x65C744 (add ecx,edi), not XOR.
-				// IDA pseudocode incorrectly showed this as XOR — corrected here.
-				const int withTable = folded ^ SecondTable[pass];
-				const int withCross = withTable + crossProd;
-
-				// Final seed mix; result becomes input to the next pass.
-				runningValue = static_cast<int>(seed) ^ withCross;
-			}
-
-			this->Table[slotIdx] = runningValue;
+		for (int index = 0; index < std::size(this->Table); index++) {
+			this->Table[index] = random;
 		}
 
-		this->unknownBool_00 = false;
 	}
 
 	//Random2Class(std::uint32_t seed) noexcept {
@@ -155,45 +122,10 @@ public:
 	}
 
 	[[nodiscard]] COMPILETIMEEVAL int RandomRanged(int min, int max) noexcept {
-        if (min == max) return min;
-
-        if (min > max) std::swap(min, max);
-
-		const int range = max - min;
-		int highestBit = 31;
-		while (highestBit > 0 && ((1 << highestBit) & range) == 0)
-		{
-			--highestBit;
-		}
-
-		const int mask = ~(-1 << (highestBit + 1));
-		int value = range + 1;
-
-		// Preserve the original overflow guard.
-		if ((range + 1) > range && (range + 1) != range) {
-			do {
-				int random;
-
-				if (this->unknownBool_00) {
-					random = 0;
-				} else {
-
-					this->Table[this->Index1] ^= this->Table[this->Index2];
-
-					random = this->Table[this->Index1];
-
-					if (++this->Index1 >= (int)this->Table.size()) this->Index1 = 0;
-					if (++this->Index2 >= (int)this->Table.size()) this->Index2 = 0;
-				}
-
-				value = random & mask;
-
-			}
-			while (value > range);
-		}
-
-		return min + value;
+		return(Pick_Random_Number(*this, min, max));
     }
+
+	DirStruct RandomDir(DirType min, DirType max);
 
 	[[nodiscard]] FORCEDINLINE int RandomRanged(const Point2D& nMinMax)
 	{ return RandomRanged(nMinMax.X, nMinMax.Y); }
@@ -269,7 +201,7 @@ public:
 	bool unknownBool_00;
 	int Index1;
 	int Index2;
-	std::array<int, 250> Table;
+	std::array<int, TABLE_SIZE> Table;
 };
 
 static_assert(sizeof(Random2Class) == 0x3F4);

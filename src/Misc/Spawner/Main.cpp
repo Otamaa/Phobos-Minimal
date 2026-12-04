@@ -754,6 +754,7 @@ void SpawnerMain::GameConfigs::Init() {
 		Patch::Apply_CALL(0x68ACFF, SpawnerMain::GameConfigs::AssignHouses); // ScenarioClass::Read_INI
 
 		Patch::Apply_LJMP(0x5D74A0, 0x5D7570); // MPGameModeClass_AllyTeams
+		Patch::Apply_LJMP(0x5C3220, 0x5D7570);   // MPCooperative_AllyTeams
 		Patch::Apply_LJMP(0x501721, 0x501736); // HouseClass_ComputerParanoid
 		//Patch::Apply_LJMP(0x686A9E, 0x686AC6);
 		// // ReadScenario_InitSomeThings -

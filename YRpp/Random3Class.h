@@ -5,128 +5,116 @@
 #include <array>
 #include <Straws.h>
 
+template<class T>
+COMPILETIMEEVAL int Pick_Random_Number(T& generator, int minval, int maxval)
+{
+	/*
+	**	Test for shortcut case where the range is null and thus
+	**	the number to return is actually implicit from the
+	**	parameters.
+	*/
+	if (minval == maxval) return(minval);
+
+	/*
+	**	Ensure that the min and max range values are in proper order.
+	*/
+	if (minval > maxval)
+	{
+		int temp = minval;
+		minval = maxval;
+		maxval = temp;
+	}
+
+	/*
+	**	Find the highest bit that fits within the magnitude of the
+	**	range of random numbers desired. Notice that the scan is
+	**	limited to the range of significant bits returned by the
+	**	random number algorithm.
+	*/
+	int magnitude = maxval - minval;
+	int highbit = T::SIGNIFICANT_BITS - 1;
+	while ((magnitude & (1 << highbit)) == 0 && highbit > 0)
+	{
+		highbit--;
+	}
+
+	/*
+	**	Create a full bit mask pattern that has all bits set that just
+	**	barely covers the magnitude of the number range desired.
+	*/
+	int mask = ~((~0L) << (highbit + 1));
+
+	/*
+	**	Keep picking random numbers until it fits within the magnitude desired. With a
+	**	good random number generator, it will have to perform this loop an average
+	**	of one and a half times.
+	*/
+	int pick = magnitude + 1;
+	while (pick > magnitude)
+	{
+		pick = generator() & mask;
+	}
+
+	/*
+	**	Finally, bias the random number pick to the start of the range
+	**	requested.
+	*/
+	return(pick + minval);
+}
+
 // Random3 — Random3Straw (RandomStraw<Random3Class>)
 //   Pool of 32 Random3Class instances — high-quality PRNG pool.
 //   Used exclusively in PKStraw ENCODE path for Blowfish session key generation.
 //   Template: RandomStraw<T> — generic Straw adapter for any RNG class.
-//   Dead code in retail binary — internal MIX packer remnant.
 // ---------------------------------------------------------------------------
 class Random3Class
 {
-protected:
+public:
 
-	explicit Random3Class(unsigned seed1, unsigned seed2) noexcept
+	enum {
+		TABLE_SIZE = 20,
+		SIGNIFICANT_BITS = 32				// Random number bit significance.
+	};
+	
+	COMPILETIMEEVAL explicit Random3Class(unsigned seed1, unsigned seed2) noexcept
 		: Seed(seed1), Index(seed2)
 	{}
 
-public:
+	COMPILETIMEEVAL operator int() { return operator()(); }
 
-	operator int() { return operator()(); }
-
-	int operator()()
+	COMPILETIMEEVAL int operator()()
 	{
-		int index = this->Index++;
-		int seed = this->Seed;
-
-		for (int i = 0; i < 4; ++i)
+		int loword = this->Seed;
+		int hiword = this->Index++;
+		for (int i = 0; i < 4; i++)
 		{
-			const int previous = index;
-
-			int value = index ^ Mix1[i];
-			const uint16_t low = static_cast<uint16_t>(value);
-			const int high = value >> 16;
-
-			const int squareMix = low * low + ~(high * high);
-
-			value = seed ^ (
-				low * high +
-				(
-					Mix2[i + 1] ^
-					((squareMix << 16) | (squareMix >> 16))
-					)
-			);
-
-			seed = previous;
-			index = value;
+			int hihold = hiword;                                   /// save hiword for later
+			int temp = hihold ^ Mix1[i];                        /// mix up bits of hiword
+			int itmpl = temp & 0xffff;                         /// decompose to hi & lo
+			int itmph = temp >> 16;                             /// 16-bit words
+			temp = itmpl * itmpl + ~(itmph * itmph);             /// do a multiplicative mix
+			temp = (temp >> 16) | (temp << 16);                  /// swap hi and lo halves
+			hiword = loword ^ ((temp ^ Mix2[i]) + itmpl * itmph);  /// loword mix
+			loword = hihold;                                       /// old hiword is loword
 		}
-
-		return index;
+		return(hiword);
 	}
 
-	int operator()(int min, int max)
+	COMPILETIMEEVAL int operator()(int min, int max)
 	{
-		if (min == max)
-		{
-			return min;
-		}
-
-		if (min > max)
-		{
-			std::swap(min, max);
-		}
-
-		const int range = max - min;
-
-		int highestBit = 31;
-		while (highestBit > 0 && ((1 << highestBit) & range) == 0)
-		{
-			--highestBit;
-		}
-
-		const int mask = ~(-1 << (highestBit + 1));
-		int value = range + 1;
-
-		// Preserve the original overflow guard.
-		if ((range + 1) > range && (range + 1) != range)
-		{
-			const int seed = this->Seed;
-
-			do
-			{
-				int index = this->Index++;
-				int previous = seed;
-				int random = 0;
-
-				for (int i = 0; i < 4; ++i)
-				{
-					const int oldIndex = index;
-
-					int mixed = index ^ Mix1[i];
-					const int high = mixed >> 16;
-
-					random = previous ^ (
-						mixed * high +
-						(
-							Mix2[i + 1] ^
-							(
-								(((mixed * mixed) + ~(high * high)) << 16) |
-								(((mixed * mixed) + ~(high * high)) >> 16)
-								)
-							)
-					);
-
-					previous = oldIndex;
-					index = random;
-				}
-
-				value = random & mask;
-
-			}
-			while (value > range);
-		}
-
-		return min + value;
+		return(Pick_Random_Number(*this, min, max));
 	}
 
-	template<typename T> T operator()(T minval, T maxval) { return (T)(*this)(int(minval), int(maxval)); }
+	template<typename T> T 
+	COMPILETIMEEVAL operator()(T minval, T maxval) { return (T)(*this)(int(minval), int(maxval)); }
 
 protected:
 	int Seed;
 	int Index;
 
 private:
-	static COMPILETIMEEVAL reference<unsigned, 0x839644u, 20> Mix1 {};
-	static COMPILETIMEEVAL reference<unsigned, 0x839690u, 20> Mix2 {};
+	static COMPILETIMEEVAL reference<unsigned, 0x839644u, TABLE_SIZE> Mix1 {};
+	static COMPILETIMEEVAL reference<unsigned, 0x839690u, TABLE_SIZE> Mix2 {};
 };
 static_assert(sizeof(Random3Class) == 0x8);
 

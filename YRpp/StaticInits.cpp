@@ -2011,3 +2011,31 @@ bool CoopCampaignClass::FindScenarioExact(const char* pScenarioName, CoopCampaig
 
 	return false;
 }
+
+DirStruct Random2Class::RandomDir(DirType min, DirType max)
+{
+	union Ugh
+	{
+		unsigned int UInt;
+		struct
+		{
+			short LoWord : 16;
+			short HiWord : 16;
+		};
+		struct
+		{
+			unsigned int LoByte : 8;
+			unsigned int HiByte : 8;
+		};
+		unsigned short Dir;
+	};
+
+	Ugh dir;
+
+	dir.LoWord = 0;
+	dir.HiByte = this->Random();
+
+	DirStruct d;
+	d.Raw = dir.Dir;
+	return(d);
+}

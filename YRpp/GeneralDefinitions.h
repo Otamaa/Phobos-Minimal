@@ -91,20 +91,21 @@ enum class DirType32 : unsigned char
 
 enum class DirType : unsigned char
 {
+	Min = 0,
 	North = 0,
 	NorthEast = 32,
 	East = 64,
 	SouthEast = 96,
 	South = 128,
+
+	HarvesterUnloadingB = 144,      // Direction of harvester while unloading.
+	HarvesterUnloadingA = 152,      // Direction of harvester while unloading.
+
 	SouthWest = 160,
 	West = 192,
 	NorthWest = 224,
 
-	Min = 0,
 	Max = 255,
-
-	HarvesterUnloadingA = 152,      // Direction of harvester while unloading.
-	HarvesterUnloadingB = 144,      // Direction of harvester while unloading.
 };
 MAKE_ENUM_FLAGS(DirType);
 

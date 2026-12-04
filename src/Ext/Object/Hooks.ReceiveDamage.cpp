@@ -2441,7 +2441,7 @@ DamageState FakeBuildingClass::_ReceiveDamage(int* Damage, int DistanceToEpicent
 
 									if (!pri.Is_Rotating() && pThis->IsPowerOnline())
 									{
-										DirStruct _rand { ScenarioClass::Instance->Random.Random() };
+										DirStruct _rand = ScenarioClass::Instance->Random.RandomDir(DirType::Min, DirType::Max);
 										pri.Set_Desired(_rand);
 									}
 								}
