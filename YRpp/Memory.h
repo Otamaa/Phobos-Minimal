@@ -6,6 +6,8 @@
 #include <memory>
 #include <type_traits>
 #include <utility>
+#include <CRT.h>
+
 /*
  * The memory (de)allocators have to match!
  * Do not allocate memory in the DLL and hand it to the game to deallocate, or vice versa.
@@ -96,7 +98,7 @@ namespace YRMemory {
         }
 
 		//OutputDebugStringA("YR OutOfMemory! \n");
-        std::exit(static_cast<int>(0x30000000u | sz));
+        CRT::exit_noreturn(static_cast<int>(0x30000000u | sz));
 		return nullptr;
     }
 

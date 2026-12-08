@@ -330,11 +330,11 @@ bool PrismForwarding::ValidateSupportTower(PrismForwarding* pTargetTower, PrismF
 
 int PrismForwarding::AcquireSlaves_MultiStage(PrismForwarding* TargetTower, int stage, int chain, int& NetworkSize, int& LongestChain)
 {
-	//get all slaves for a specific stage in the prism chain
-	//this is done for all sibling chains in parallel, so we prefer multiple short chains over one really long chain
-	//towers should be added in the following way:
-	// 1---2---4---6
-	// |        \
+		//get all slaves for a specific stage in the prism chain
+		//this is done for all sibling chains in parallel, so we prefer multiple short chains over one really long chain
+		//towers should be added in the following way:
+		// 1---2---4---6
+		// |        \
 		// |         7
 		// |
 		// 3---5--8

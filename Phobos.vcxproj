@@ -135,6 +135,7 @@
     <ClCompile Include="src\Misc\Spawner\FastRetransmit.cpp" />
     <ClCompile Include="src\Misc\Spawner\FrameGate.cpp" />
     <ClCompile Include="src\Misc\Spawner\GameSpeed.cpp" />
+    <ClCompile Include="src\Misc\Spawner\Hooks.TypeSelect.cpp" />
     <ClCompile Include="src\Misc\Spawner\MPDebug.cpp" />
     <ClCompile Include="src\Misc\Spawner\MPStatsFix.cpp" />
     <ClCompile Include="src\Misc\Spawner\PacketRedundancy.cpp" />
@@ -1296,7 +1297,8 @@
       <LargeAddressAware>true</LargeAddressAware>
       <AdditionalOptions>/VERBOSE %(AdditionalOptions)</AdditionalOptions>
       <RandomizedBaseAddress>false</RandomizedBaseAddress>
-      <DelayLoadDLLs>D3DCOMPILER_47.dll</DelayLoadDLLs>
+      <DelayLoadDLLs>
+      </DelayLoadDLLs>
       <ModuleDefinitionFile>
       </ModuleDefinitionFile>
     </Link>

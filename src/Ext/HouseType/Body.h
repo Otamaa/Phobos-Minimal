@@ -159,6 +159,8 @@ public:
 	Nullable<bool> AttachEffects_AttachOnOwnerChange {};
 
 	Nullable<AffectedHouse> RevealHouses {};
+	Nullable<AffectedHouse> DisguiseBlinkingVisibility {};
+
 	Valueable<bool> Academy_AllowCountryFilter {};
 #pragma endregion
 

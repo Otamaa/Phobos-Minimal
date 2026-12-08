@@ -36,6 +36,8 @@ public:
 	bool __ClampTacticalPos(Point2D* tacticalPos);
 	void DrawMissionTimer(int lineIndex, ColorScheme* colorScheme);
 
+	int _GetOcclusion(const CellStruct& cell, bool useAlt) const;
+
 #ifndef ___test
 	static void __fastcall __DrawTimersA(int value, ColorScheme* color, int interval, const wchar_t* label, LARGE_INTEGER* _arg, bool* _arg1);
 	static void __fastcall __DrawTimersB(int value, ColorScheme* color, int interval, const wchar_t* label, LARGE_INTEGER* _arg, bool* _arg1);

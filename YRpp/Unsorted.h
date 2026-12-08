@@ -188,6 +188,8 @@ struct Game
 		{ JMP_FAST(0x5DA6C0); }
 	};
 
+	static void ReloadUIResources() { JMP_STD(0x72DFB0); }
+
 	static void DestroyGameObjectVectors() { JMP_FAST(0x534450); }
 
 	static int __stdcall Main_Window_Proc(HWND hwnd, unsigned int message, unsigned int wParam, int lParam) { JMP_STD(0x7775C0); }

@@ -58,25 +58,32 @@ bool IsFullscreenToggle(const MSG& msg) noexcept
 
 enum class QuickExitState {
 	None,
+	MultiplayerExitRequested,
 	WaitingForMultiplayerExit,
-	ReadyToExit
+	ReadyToExit,
+	ReturningThroughWinMain
 };
+
+constexpr int CampaignScoreDialog = 259;
+constexpr int MultiplayerScoreDialog = 264;
 
 static QuickExitState ExitState = QuickExitState::None;
 
+void FORCEDINLINE MarkReadyToExit()
+{
+	ExitState = QuickExitState::ReadyToExit;
+	Game::IsActive = false;
+}
+
 void RageQuitGame() {
 
-
-	if (SpawnerMain::GetMainConfigs()->QuickExit) {
+	if (SpawnerMain::GetMainConfigs()->QuickExit && ExitState != QuickExitState::None) {
 		if (Game::IsActive() && HouseClass::CurrentPlayer() && !Game::ScoreStuffLoad()) {
 		
-			ExitState = QuickExitState::WaitingForMultiplayerExit;
-
-			EventExt::CreateEvent(HouseClass::CurrentPlayer->ArrayIndex, EventType::DESTRUCT);
-			EventExt::CreateEvent(HouseClass::CurrentPlayer->ArrayIndex, EventType::EXIT);
+			ExitState = QuickExitState::MultiplayerExitRequested;
+			return;
 		} else {
-			ExitState = QuickExitState::ReadyToExit;
-			Game::IsActive = false;
+			MarkReadyToExit();
 		}
 	}
 }
@@ -120,6 +127,45 @@ ASMJIT_PATCH(0x77786B, MainWindowProc_HandleRageQuit, 0x5)
 	return 0;
 }
 
+// Cancel scenario startup after the intro or briefing movie has cleaned u
+ASMJIT_PATCH(0x683CF7, StartScenario_CancelAfterMovieOnQuickExit, 0x6)
+{
+	enum { ContinueStartup = 0x0, CancelStartup = 0x683D2A };
+
+	return ExitState == QuickExitState::ReadyToExit
+		? CancelStartup
+		: ContinueStartup;
+}ASMJIT_PATCH_AGAIN(0x683DBB, StartScenario_CancelAfterMovieOnQuickExit, 0x5)
+
+// Leave the campaign session after closing the score dialog or canceling scenario startup.
+ASMJIT_PATCH(0x685965, DoWin_EndCampaignOnQuickExit, 0x6)
+{
+	enum { ContinueCampaign = 0x0, EndSession = 0x685B2D };
+
+	return ExitState == QuickExitState::ReadyToExit
+		? EndSession
+		: ContinueCampaign;
+}ASMJIT_PATCH_AGAIN(0x685C5D, DoWin_EndCampaignOnQuickExit, 0x5)
+
+// A close request can arrive during scenario setup, before the local house has an index.
+ASMJIT_PATCH(0x55DDA0, MainLoop_AfterRender_QueueQuickExit, 0x5)
+{
+	if (ExitState != QuickExitState::MultiplayerExitRequested || Unsorted::ScenarioInit())
+		return 0;
+
+	const auto pPlayer = HouseClass::CurrentPlayer();
+	if (!pPlayer || pPlayer->ArrayIndex < 0)
+	{
+		MarkReadyToExit();
+		return 0;
+	}
+
+	EventExt::CreateEvent(HouseClass::CurrentPlayer->ArrayIndex, EventType::DESTRUCT);
+	EventExt::CreateEvent(HouseClass::CurrentPlayer->ArrayIndex, EventType::EXIT);
+	ExitState = QuickExitState::WaitingForMultiplayerExit;
+	return 0;
+}
+
 ASMJIT_PATCH(0x623125, OwnerDrawLoop_HandleRageQuit, 0x5)
 {
 	enum { Continue = 0x0, CloseDialog = 0x623157 };
@@ -129,6 +175,61 @@ ASMJIT_PATCH(0x623125, OwnerDrawLoop_HandleRageQuit, 0x5)
 		: Continue;
 }
 
+#include <OwnerDraw.h>
+
+// Score dialogs pump the callback loop and close when their result is set.
+ASMJIT_PATCH(0x60D417, ScoreDialog_CloseOnQuickExit, 0x6)
+{
+	if (ExitState != QuickExitState::ReadyToExit)
+		return 0;
+
+	GET(HWND, hDialog, ESI);
+	const auto pDialog = OwnerDraw::Dialogs->try_get(hDialog);
+	if (pDialog && (pDialog->DialogID == CampaignScoreDialog || pDialog->DialogID == MultiplayerScoreDialog))
+	{
+		enum { ContinueResult = 1 };
+		REF_STACK(int, result, STACK_OFFSET(0x8, -0x4));
+		result = ContinueResult;
+	}
+
+	return 0;
+}
+
+// Skip the closing animation so End_Dialog can destroy the campaign score window immediately.
+ASMJIT_PATCH(0x60810C, OwnerDraw_SkipCampaignScoreCloseAnimation, 0x6)
+{
+	if (ExitState != QuickExitState::ReadyToExit)
+		return 0;
+
+	enum { SkipAnimation = 0x6080CB };
+	GET(HWND, hDialog, EBP);
+	const auto pDialog = OwnerDraw::Dialogs->try_get(hDialog);
+	if (pDialog && pDialog->DialogID == CampaignScoreDialog)
+		return SkipAnimation;
+
+	return 0;
+}
+
+
+// Leave the fullscreen playback loops through their normal cleanup paths.
+ASMJIT_PATCH(0x432CB8, BinkMoviePlayer_Play_StopOnQuickExit, 0x6)
+{
+	enum { ContinuePlayback = 0x0, StopPlayback = 0x432E27 };
+
+	return ExitState == QuickExitState::ReadyToExit
+		? StopPlayback
+		: ContinuePlayback;
+}
+
+ASMJIT_PATCH(0x759A7C, VQAClass_PlayVQA_StopOnQuickExit, 0x5)
+{
+	enum { ContinuePlayback = 0x0, StopPlayback = 0x759BA3 };
+
+	return ExitState == QuickExitState::ReadyToExit
+		? StopPlayback
+		: ContinuePlayback;
+}
+
 ASMJIT_PATCH(0x6BE091, WinMain_AfterGameLoop_HandleQuickExit, 0x6)
 {
 	enum { ContinueShutdown = 0x0, ReturnFromWinMain = 0x6BE163 };
@@ -136,9 +237,20 @@ ASMJIT_PATCH(0x6BE091, WinMain_AfterGameLoop_HandleQuickExit, 0x6)
 	if (!SpawnerMain::GetMainConfigs()->QuickExit)
 		return ContinueShutdown;
 
+	ExitState = QuickExitState::ReturningThroughWinMain;
+
 	// Return through the game entry point so shutdown hooks can archive the debug log.
 	R->EAX(0);
 	return ReturnFromWinMain;
+}
+
+ASMJIT_PATCH(0x7CBDDC, CRTExit_SkipCleanupAfterQuickExit, 0x8)
+{
+	if (ExitState != QuickExitState::ReturningThroughWinMain)
+		return 0;
+
+	GET_STACK(UINT, exitCode, STACK_OFFSET(0x0, 0x4));
+	ExitProcess(exitCode);
 }
 
 ASMJIT_PATCH(0x686570, DoAbort_HandleQuickExit, 0x5)
@@ -149,9 +261,20 @@ ASMJIT_PATCH(0x686570, DoAbort_HandleQuickExit, 0x5)
 		return ContinueAbort;
 
 	// The multiplayer exit events have already had a chance to run.
-	ExitState = QuickExitState::ReadyToExit;
-	Game::IsActive = false;
+	MarkReadyToExit();
 	return ReturnFromAbort;
+}
+
+ASMJIT_PATCH(0x48CEAA, MainGame_SkipUIReloadOnQuickExit, 0x5)
+{
+	enum { ContinueShutdown = 0x48CEAF, ReturnFromMainGame = 0x48CFC6 };
+
+	if (ExitState == QuickExitState::ReadyToExit)
+		return ReturnFromMainGame;
+
+	// Execute the displaced relative call from its original target.
+	Game::ReloadUIResources();
+	return ContinueShutdown;
 }
 
 ASMJIT_PATCH(0x48CEAF, MainGame_ReturnAfterQuickExit, 0x5)
@@ -171,6 +294,12 @@ ASMJIT_PATCH(0x48CDD8, MainGame_HandleQuickExitAfterInitialGameSelection, 0x8)
 		return ReturnFromMainGame;
 
 	GET(unsigned char, gameSelected, EAX);
+	if (!gameSelected && ExitState == QuickExitState::MultiplayerExitRequested)
+	{
+		MarkReadyToExit();
+		return ReturnFromMainGame;
+	}
+
 	return gameSelected
 		? StartGame
 		: ReleaseMouse;
@@ -184,6 +313,12 @@ ASMJIT_PATCH(0x48CFAF, MainGame_HandleQuickExitAfterNextGameSelection, 0x8)
 		return ReturnFromMainGame;
 
 	GET(unsigned char, gameSelected, EAX);
+	if (!gameSelected && ExitState == QuickExitState::MultiplayerExitRequested)
+	{
+		MarkReadyToExit();
+		return ReturnFromMainGame;
+	}
+
 	return gameSelected
 		? StartGame
 		: ReleaseMouse;

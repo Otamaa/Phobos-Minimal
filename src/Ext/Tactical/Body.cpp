@@ -9,6 +9,7 @@
 
 #include <Utilities/Macro.h>
 #include <Utilities/Cast.h>
+#include <Utilities/Patch.h>
 
 #include <Commands/ToggleSuperTimers.h>
 #include <Commands/ShowTeamLeader.h>
@@ -2288,3 +2289,54 @@ ASMJIT_PATCH(0x6DBE18, TacticalClass_Save_Suffix, 0x5)
 
 	return 0;
 }
+
+#pragma region Perf_FixFor_GetOcclusion
+namespace
+{
+	// Shroud shape frame for each combination of uncovered neighbours (0x7F4194).
+	const signed char* const ShadowFrames = reinterpret_cast<const signed char*>(0x7F4194);
+
+	struct Neighbour
+	{
+		short X, Y;
+		int Bit;
+	};
+
+	// In the original's lookup order.
+	constexpr Neighbour Neighbours[] = {
+		{ -1, -1, 0x40 }, { 0, -1, 0x80 }, { 1, -1, 0x01 },
+		{ -1, 0, 0x20 }, { 1, 0, 0x02 },
+		{ -1, 1, 0x10 }, { 0, 1, 0x08 }, { 1, 1, 0x04 },
+	};
+
+	template <typename Flags>
+	__forceinline int ShadowOf(const volatile CellStruct& cell, Flags CellClass::* field,
+		std::type_identity_t<Flags> covered, std::type_identity_t<Flags> seen)
+	{
+		const Flags centre = MapClass::Instance->GetCellAt(CellStruct { cell.X, cell.Y })->*field;
+		if (!(centre & seen))
+			return (centre & covered) ? -1 : -2;
+
+		int index = 0;
+		for (auto const& neighbour : Neighbours)
+		{
+			const CellStruct at { static_cast<short>(cell.X + neighbour.X), static_cast<short>(cell.Y + neighbour.Y) };
+			if (!(MapClass::Instance->GetCellAt(at)->*field & seen))
+				index |= neighbour.Bit;
+		}
+
+		return ShadowFrames[index];
+	}
+}
+
+int FakeTacticalClass::_GetOcclusion(const CellStruct& cell, bool useAlt) const
+{
+	const volatile CellStruct& current = cell;
+	if (!useAlt)
+		return ShadowOf(current, &CellClass::AltFlags, AltCellFlags::Clear, AltCellFlags::Mapped);
+
+	return ShadowOf(current, &CellClass::Flags, CellFlags::CenterRevealed | CellFlags::EdgeRevealed, CellFlags::EdgeRevealed);
+}
+
+DEFINE_FUNCTION_JUMP(LJMP, 0x6D8700, FakeTacticalClass::_GetOcclusion);
+#pragma endif

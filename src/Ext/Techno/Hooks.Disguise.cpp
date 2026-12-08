@@ -96,15 +96,27 @@ ASMJIT_PATCH(0x7466D8, UnitClass_DesguiseAs_AsAnotherUnit, 0xA)
 	return 0x746712;
 }
 
+#include <Ext/HouseType/Body.h>
+
+AffectedHouse FORCEDINLINE CanBlinkDisguiseFor(HouseTypeClass* pHouseType)
+{
+	auto& _visibilityFlags = HouseTypeExtContainer::Instance.Find(pHouseType)->DisguiseBlinkingVisibility;
+	if (_visibilityFlags.isset()) {
+		return _visibilityFlags.Fetch();
+	}
+
+	return FakeRulesClass::Instance()->DisguiseBlinkingVisibility;
+}
+
 bool __fastcall IsAlly_Wrapper(HouseClass* pThis, void* _, HouseClass* pOther)
 {
-	return pOther->IsObserver() || pOther->IsAlliedWith(pThis) || (FakeRulesClass::Instance()->DisguiseBlinkingVisibility & AffectedHouse::Enemies) != AffectedHouse::None;
+	return pOther->IsObserver() || pOther->IsAlliedWith(pThis) || (CanBlinkDisguiseFor(pThis->Type) & AffectedHouse::Enemies) != AffectedHouse::None;
 }
 
 bool __fastcall IsControlledByCurrentPlayer_Wrapper(HouseClass* pThis)
 {
 	HouseClass* pCurrent = HouseClass::CurrentPlayer();
-	AffectedHouse visibilityFlags = FakeRulesClass::Instance()->DisguiseBlinkingVisibility;
+	AffectedHouse visibilityFlags = CanBlinkDisguiseFor(pThis->Type);
 
 	if (SessionClass::IsCampaign() && (pThis->IsHumanPlayer || pThis->IsInPlayerControl))
 	{
@@ -137,7 +149,7 @@ bool CanBlinkDisguise(TechnoClass* pTechno , HouseClass* pCurPlayer)
 {
 	if(pCurPlayer && !pCurPlayer->IsObserver()) {
 		return  EnumFunctions::CanTargetHouse(
-			FakeRulesClass::Instance()->DisguiseBlinkingVisibility,pTechno->Owner, pCurPlayer);
+			CanBlinkDisguiseFor(pTechno->Owner->Type), pTechno->Owner, pCurPlayer);
 	}
 
 	return true;

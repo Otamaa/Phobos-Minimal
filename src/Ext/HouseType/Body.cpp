@@ -261,6 +261,7 @@ void HouseTypeExtData::InheritSettings(HouseTypeClass* pThis)
 			this->AttachEffects_AttachOnOwnerChange = ParentData->AttachEffects_AttachOnOwnerChange;
 			this->Academy_AllowCountryFilter = ParentData->Academy_AllowCountryFilter;
 			this->RevealHouses = ParentData->RevealHouses;
+			this->DisguiseBlinkingVisibility = ParentData->DisguiseBlinkingVisibility;
 		}
 	}
 
@@ -324,6 +325,7 @@ bool HouseTypeExtData::LoadFromINI(CCINIClass* pINI, bool parseFailAddr)
 	this->BattlePoints_CanUseStandardPoints.Read(exINI, pSection, "BattlePoints.CanUseStandardPoints");
 
 	this->RevealHouses.Read(exINI, pSection, "RevealHouses");
+	this->DisguiseBlinkingVisibility.Read(exINI, pSection, "DisguiseBlinkingVisibility");
 	this->Academy_AllowCountryFilter.Read(exINI, pSection, "Academy.AllowCountryFilter");
 
 	return true;
@@ -583,6 +585,7 @@ void  HouseTypeExtData::Serialize(T& Stm)
 		.Process(this->AttachEffects_AttachOnOwnerChange)
 
 		.Process(this->RevealHouses)
+		.Process(this->DisguiseBlinkingVisibility)
 		.Process(this->Academy_AllowCountryFilter)
 		;
 }

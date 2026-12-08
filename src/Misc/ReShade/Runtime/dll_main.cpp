@@ -94,6 +94,7 @@ bool is_windows7()
 // ---------------------------------------------------------------------------
 // Path helpers
 // ---------------------------------------------------------------------------
+static_assert(true, "add delay load on linker for : D3DCOMPILER_47.dll")
 
 /// <summary>
 /// Returns the path to the Windows System32 directory.

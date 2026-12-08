@@ -4814,7 +4814,7 @@ void UpdateTypeData_Foot(FootClass* pThis, TechnoTypeClass* pOldType, TechnoType
 {
 	auto const abs = pThis->WhatAmI();
 	auto const pExt = TechnoExtContainer::Instance.Find(pThis);
-	auto const pOldTypeExt = TechnoTypeExtContainer::Instance.Find(pOldType);
+	//auto const pOldTypeExt = TechnoTypeExtContainer::Instance.Find(pOldType);
 
 	// Update movement sound if still moving while type changed.
 	if (pThis->IsMoveSoundPlaying && pThis->Locomotor->Is_Moving_Now())
@@ -11086,7 +11086,9 @@ static FORCEDINLINE TechnoTypeExtData* GetTypeExtData(TechnoClass* pThis , bool 
 	auto[pTechnoTyper, pOwner] = TechnoExtData::GetDisguiseType(pThis, true, true, false);
 	const bool isDisguised = pTechnoTyper != GET_TECHNOTYPE(pThis);
 
-	if (isDisguised && isObserver) {
+	if (isDisguised && (isObserver 
+		|| EnumFunctions::CanTargetHouse(HouseTypeExtContainer::Instance.Find(pOwner->Type)->DisguiseBlinkingVisibility.Get(FakeRulesClass::Instance->DisguiseBlinkingVisibility), pOwner, HouseClass::CurrentPlayer())))
+	{
 		pTechnoType = GET_TECHNOTYPE(pThis);
 	} else {
 		pTechnoType = pTechnoTyper;
