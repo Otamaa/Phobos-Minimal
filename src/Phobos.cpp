@@ -1619,7 +1619,7 @@ static int Failures = 0;
 	do { \
 		if (!(cond)) { \
 			++Failures; \
-			Debug::Log("[entity_test] FAIL line %d: %s\n", __LINE__, #cond); \
+			Debug::Log("[entity_test] FAIL line %d func %s: %s\n", __LINE__,__FUNCTION__, #cond); \
 		} \
 	} while (0)
 
@@ -1682,6 +1682,11 @@ struct ByteWriter
 		this->Data.insert(this->Data.end(), p, p + sizeof(T));
 	}
 
+	template<typename E>
+	void WriteEnum(E value)
+	{
+		this->Write<std::underlying_type_t<E>>(static_cast<std::underlying_type_t<E>>(value));
+	}
 	void Clear() { this->Data.clear(); }
 };
 
@@ -1713,6 +1718,12 @@ struct ByteReader
 		return value;
 	}
 
+	template<typename E>
+	E ReadEnum()
+	{
+		return static_cast<E>(this->Read<std::underlying_type_t<E>>());
+	}
+
 	size_t Remaining() const { return this->End - this->Pos; }
 	bool AtEnd() const { return this->Pos == this->End; }
 };
@@ -1738,6 +1749,7 @@ struct HasStaticCodec<T, std::void_t<
 struct ScratchTest
 {
 
+#pragma region Hashing
 	// ═════════════════════════════════════════════
 	// FNV-1a helpers shared between CRC, hash, and save integrity
 	// ═════════════════════════════════════════════
@@ -1761,7 +1773,9 @@ struct ScratchTest
 	{
 		return FnvOverBytes(data.data(), data.size());
 	}
+#pragma endregion
 
+#pragma region EntityIdentity
 	// ═════════════════════════════════════════════
 	// Wire / stable ID: [type:8][generation:24][index:32]
 	// type byte = AbstractIndex + 1, so a valid ID is never 0
@@ -1803,9 +1817,6 @@ struct ScratchTest
 		Deleted, Cloak, LimboAlive, OutsideMap
 	};
 
-	// ═════════════════════════════════════════════
-	// Entity
-	// ═════════════════════════════════════════════
 	class EntityPool;
 	class EntityRegistry;
 	class EntityObject
@@ -1832,35 +1843,30 @@ struct ScratchTest
 		friend class EntityPool;
 		friend class EntityRegistry;
 
-		explicit EntityObject(EntityID id_) :
-			id { id_ },
-			ecs { entt::null },
-			logicSeq { 0 },
-			uniqueID { 0 },
-			isAlive { true },
-			active { false }
-		{}
+		explicit EntityObject(EntityID id_) : id { id_ } {}
 
+		// 8-byte first, then 4-byte, then flags: no interior padding
 		EntityID id { };
 		entt::entity ecs { entt::null };
 		uint32_t logicSeq { 0 };   // 0 = not in the logic list
 		uint32_t uniqueID { 0 };
-		bool isAlive { false };
+		bool isAlive { true };
 		bool active { false };
 	};
+#pragma endregion
 
-// ═════════════════════════════════════════════
-// EntityRef: automatic weak reference to a live EntityObject
-//
-// Same intent as InvalidateObject in the original engine, but automatic:
-// when the target is Destroy()ed, every EntityRef pointing at it is
-// cleared by the registry, no owner bookkeeping required.
-//
-// Movable (unique_ptr transfer) so it can live inside entt components
-// that entt may relocate when its pools grow. The RefNode itself lives
-// on the heap and never moves; the registry tracks RefNode*, not EntityRef*.
-// ═════════════════════════════════════════════
-
+#pragma region EntityRefs
+	// ═════════════════════════════════════════════
+	// EntityRef: automatic weak reference to a live EntityObject
+	//
+	// Same intent as InvalidateObject in the original engine, but automatic:
+	// when the target is Destroy()ed, every EntityRef pointing at it is
+	// cleared by the registry, no owner bookkeeping required.
+	//
+	// Movable (unique_ptr transfer) so it can live inside entt components
+	// that entt may relocate when its pools grow. The RefNode itself lives
+	// on the heap and never moves; the registry tracks RefNode*, not EntityRef*.
+	// ═════════════════════════════════════════════
 	struct RefNode;
 	class IEntityRefHost
 	{
@@ -1872,7 +1878,7 @@ struct ScratchTest
 
 	struct RefNode
 	{
-		uint64_t Value = 0;           // EntityID.Value (0 = empty)
+		uint64_t Value = 0;              // EntityID.Value (0 = empty)
 		IEntityRefHost* pHost = nullptr; // host to unregister from
 	};
 
@@ -1890,7 +1896,11 @@ struct ScratchTest
 
 		EntityRefBase& operator=(EntityRefBase&& other) noexcept
 		{
-			if (this != &other) { this->Reset(); this->pNode = std::move(other.pNode); }
+			if (this != &other)
+			{
+				this->Reset();
+				this->pNode = std::move(other.pNode);
+			}
 			return *this;
 		}
 
@@ -1902,21 +1912,27 @@ struct ScratchTest
 		{
 			if (this->pNode && this->pNode->Value == id.Value && this->pNode->pHost == &host)
 				return;
+
 			this->Reset();
-			if (id.IsValid())
-			{
-				if (!this->pNode) this->pNode = std::make_unique<RefNode>();
-				this->pNode->Value = id.Value;
-				this->pNode->pHost = &host;
-				host.RegisterRef(*this->pNode);
-			}
+			if (!id.IsValid())
+				return;
+
+			if (!this->pNode)
+				this->pNode = std::make_unique<RefNode>();
+			this->pNode->Value = id.Value;
+			this->pNode->pHost = &host;
+			host.RegisterRef(*this->pNode);
 		}
 
 		void Reset()
 		{
-			if (this->pNode && this->pNode->Value != 0 && this->pNode->pHost != nullptr)
+			if (!this->pNode)
+				return;
+
+			if (this->pNode->Value != 0 && this->pNode->pHost != nullptr)
 				this->pNode->pHost->UnregisterRef(*this->pNode);
-			if (this->pNode) { this->pNode->Value = 0; this->pNode->pHost = nullptr; }
+			this->pNode->Value = 0;
+			this->pNode->pHost = nullptr;
 		}
 
 	private:
@@ -1934,7 +1950,9 @@ struct ScratchTest
 		using EntityRefBase::Assign;
 		using EntityRefBase::operator bool;
 	};
+#pragma endregion
 
+#pragma region EntityPool
 	// ═════════════════════════════════════════════
 	// Fixed-capacity pool, deferred destruction, one per type.
 	// Occupancy is a bitset: Create/Release are O(1) and iteration scans words,
@@ -1949,13 +1967,13 @@ struct ScratchTest
 
 	public:
 		EntityPool(AbstractIndex type_, uint32_t capacity_) :
-			slots { std::make_unique<Slot[]>(capacity_) }
-			, freeList { }
-			, occupiedBits((size_t(capacity_) + WordBits - 1) / WordBits, OccupancyWord(0))
-			, pending { }
-			, capacity { capacity_ }
+			capacity { capacity_ }
 			, aliveCount { }
 			, type { type_ }
+			, slots { std::make_unique<Slot[]>(capacity_) }
+			, occupiedBits((size_t(capacity_) + WordBits - 1) / WordBits, OccupancyWord(0))
+			, freeList { }
+			, pending { }
 		{
 			this->freeList.reserve(capacity_);
 			for (uint32_t i = capacity_; i > 0; --i) // LIFO: slot 0 handed out first
@@ -1971,7 +1989,14 @@ struct ScratchTest
 		EntityPool(const EntityPool&) = delete;
 		EntityPool& operator=(const EntityPool&) = delete;
 
-		// ── Lookup ───────────────────────────────
+#pragma region PoolStats
+		uint32_t FreeCount() const { return uint32_t(this->freeList.size()); }
+		uint32_t Capacity() const { return this->capacity; }
+		uint32_t Count() const { return this->aliveCount; } // live objects only
+		bool HasPending() const { return !this->pending.empty(); }
+#pragma endregion
+
+#pragma region PoolLookup
 		EntityObject* Find(uint32_t index, uint32_t generation)
 		{
 			if (index >= this->capacity)
@@ -1985,7 +2010,19 @@ struct ScratchTest
 			return pEntity->isAlive ? pEntity : nullptr;
 		}
 
-		// ── Slot-order iteration over live objects ──
+		// Slot access for the registry (ECS sync, save/load)
+		EntityObject* At(uint32_t index)
+		{
+			if (index >= this->capacity)
+				return nullptr;
+
+			Slot& slot = this->slots[index];
+			return slot.Occupied ? Get(slot) : nullptr;
+		}
+#pragma endregion
+
+#pragma region PoolIteration
+		// Slot-order iteration over live objects.
 		// An object created inside the loop is visited only if it lands in a
 		// higher slot than the current one, and never twice.
 		template<typename F>
@@ -1999,31 +2036,21 @@ struct ScratchTest
 			}
 		}
 
-		// ── Sync hash of allocation state ────────
-		uint64_t StateHash(uint64_t h) const
+		template<typename F>
+		void ForEachOccupied(F&& func) const
 		{
 			for (uint32_t i = this->NextOccupied(0); i < this->capacity; i = this->NextOccupied(i + 1))
-			{
-				const Slot& slot = this->slots[i];
-				const EntityObject* pEntity = Get(slot);
-				const uint64_t flags = (pEntity->isAlive ? 2u : 1u)
-					| (pEntity->IsPromoted() ? 4u : 0u)
-					| (pEntity->active ? 8u : 0u);
-				h = FnvMix(h, slot.Generation);
-				h = FnvMix(h, flags);
-				h = FnvMix(h, pEntity->uniqueID);
-			}
-			for (const uint32_t index : this->freeList)
-				h = FnvMix(h, index);
-			return h;
+				func(i, *Get(this->slots[i]));
 		}
 
-		uint32_t FreeCount() const { return uint32_t(this->freeList.size()); }
-		uint32_t Capacity() const { return this->capacity; }
-		uint32_t Count() const { return this->aliveCount; } // live objects only
-		bool HasPending() const { return !this->pending.empty(); }
+		template<typename F>
+		void ForEachPending(F&& func)
+		{
+			for (const uint32_t index : this->pending)
+				func(*Get(this->slots[index]));
+		}
 
-		// ── Range-for over live objects, slot order (deterministic) ──
+		// Range-for over live objects, slot order (deterministic)
 		class Iterator
 		{
 		public:
@@ -2068,32 +2095,29 @@ struct ScratchTest
 
 		Iterator begin() { return Iterator(this, 0); }
 		Iterator end() { return Iterator(this, this->capacity); }
+#pragma endregion
 
-		// ── Slot access for the registry (ECS sync, save/load) ──
-		EntityObject* At(uint32_t index)
-		{
-			if (index >= this->capacity)
-				return nullptr;
-
-			Slot& slot = this->slots[index];
-			return slot.Occupied ? Get(slot) : nullptr;
-		}
-
-		template<typename F>
-		void ForEachOccupied(F&& func) const
+#pragma region PoolPersistence
+		// Sync hash of allocation state
+		uint64_t StateHash(uint64_t h) const
 		{
 			for (uint32_t i = this->NextOccupied(0); i < this->capacity; i = this->NextOccupied(i + 1))
-				func(i, *Get(this->slots[i]));
+			{
+				const Slot& slot = this->slots[i];
+				const EntityObject* pEntity = Get(slot);
+				const uint64_t flags = (pEntity->isAlive ? 2u : 1u)
+					| (pEntity->IsPromoted() ? 4u : 0u)
+					| (pEntity->active ? 8u : 0u);
+				h = FnvMix(h, slot.Generation);
+				h = FnvMix(h, flags);
+				h = FnvMix(h, pEntity->uniqueID);
+			}
+			for (const uint32_t index : this->freeList)
+				h = FnvMix(h, index);
+			return h;
 		}
 
-		template<typename F>
-		void ForEachPending(F&& func)
-		{
-			for (const uint32_t index : this->pending)
-				func(*Get(this->slots[index]));
-		}
-
-		// ── Save: only valid at a safe point (nothing pending) ──
+		// Save: only valid at a safe point (nothing pending)
 		bool Save(ByteWriter& w) const
 		{
 			if (!this->pending.empty())
@@ -2114,7 +2138,7 @@ struct ScratchTest
 			return true;
 		}
 
-		// ── Load into a FRESH pool of the saved capacity ──
+		// Load into a FRESH pool of the saved capacity
 		bool Load(ByteReader& r)
 		{
 			if (!this->ReadSlots(r) || !this->ReadFreeList(r))
@@ -2122,6 +2146,7 @@ struct ScratchTest
 
 			return this->IsConsistent();
 		}
+#pragma endregion
 
 	private:
 		// One type for the words AND the shift width: change one without the
@@ -2147,7 +2172,7 @@ struct ScratchTest
 			return std::launder(reinterpret_cast<const EntityObject*>(slot.Storage));
 		}
 
-		// ── Occupancy bitset ─────────────────────
+#pragma region PoolBitset
 		void SetBit(uint32_t i) { this->occupiedBits[i / WordBits] |= OccupancyWord(1) << (i % WordBits); }
 		void ClearBit(uint32_t i) { this->occupiedBits[i / WordBits] &= ~(OccupancyWord(1) << (i % WordBits)); }
 
@@ -2170,8 +2195,9 @@ struct ScratchTest
 				bits = this->occupiedBits[word];
 			}
 		}
+#pragma endregion
 
-		// ── Lifecycle (registry only) ────────────
+#pragma region PoolLifecycle
 		EntityObject* Create()
 		{
 			if (this->freeList.empty())
@@ -2211,6 +2237,22 @@ struct ScratchTest
 			this->pending.clear();
 		}
 
+		void Release(uint32_t index)
+		{
+			Slot& slot = this->slots[index];
+			if (!slot.Occupied)
+				return;
+
+			Get(slot)->~EntityObject();
+			slot.Occupied = false;
+			this->ClearBit(index);
+			slot.Generation = (slot.Generation + 1) & uint32_t(EntityID::GenMask);
+			if (slot.Generation == 0)
+				slot.Generation = 1; // 0 is reserved
+		}
+#pragma endregion
+
+#pragma region PoolLoadHelpers
 		bool ReadSlots(ByteReader& r)
 		{
 			for (uint32_t i = 0; i < this->capacity; ++i)
@@ -2226,15 +2268,15 @@ struct ScratchTest
 
 				Slot& slot = this->slots[i];
 				slot.Generation = generation;
-				if (flags & 1)
-				{
-					slot.Occupied = true;
-					this->SetBit(i);
-					++this->aliveCount;
-					auto* pEntity = new (slot.Storage) EntityObject(EntityID::Make(this->type, generation, i));
-					pEntity->active = (flags & 2) != 0;
-					pEntity->uniqueID = uniqueID;
-				}
+				if (!(flags & 1))
+					continue;
+
+				slot.Occupied = true;
+				this->SetBit(i);
+				++this->aliveCount;
+				auto* pEntity = new (slot.Storage) EntityObject(EntityID::Make(this->type, generation, i));
+				pEntity->active = (flags & 2) != 0;
+				pEntity->uniqueID = uniqueID;
 			}
 			return true;
 		}
@@ -2286,30 +2328,24 @@ struct ScratchTest
 			}
 			return true;
 		}
+#pragma endregion
 
-		void Release(uint32_t index)
-		{
-			Slot& slot = this->slots[index];
-			if (!slot.Occupied)
-				return;
-
-			Get(slot)->~EntityObject();
-			slot.Occupied = false;
-			this->ClearBit(index);
-			slot.Generation = (slot.Generation + 1) & uint32_t(EntityID::GenMask);
-			if (slot.Generation == 0)
-				slot.Generation = 1; // 0 is reserved
-		}
-
-		std::unique_ptr<Slot[]> slots;
-		std::vector<uint32_t> freeList;
-		std::vector<OccupancyWord> occupiedBits; // 1 bit per slot with live storage
-		std::vector<uint32_t> pending;
+#pragma region PoolData
+		// hot: read on every Find / iterate
 		uint32_t capacity;
 		uint32_t aliveCount;
 		AbstractIndex type;
-	};
+		std::unique_ptr<Slot[]> slots;
+		std::vector<OccupancyWord> occupiedBits; // 1 bit per slot with live storage
 
+		// cold: lifecycle only
+		std::vector<uint32_t> freeList;
+		std::vector<uint32_t> pending;
+#pragma endregion
+	};
+#pragma endregion
+
+#pragma region EcsSideTypes
 	// ═════════════════════════════════════════════
 	// ECS-side components owned by the registry
 	// ═════════════════════════════════════════════
@@ -2320,7 +2356,16 @@ struct ScratchTest
 
 	struct DeadTag {};     // set on Destroy, entity is freed at EndFrame
 	struct InactiveTag {}; // set while not in the logic list: systems skip
+#pragma endregion
 
+	// ═════════════════════════════════════════════
+	// Registry: stable pools + entt hybrid, logic list, frame CRC, save/load, ghosts
+	//
+	// Frame shape (mirrors OpenTS Main_Loop):
+	//   TickLogic()  == Logic.AI()
+	//   EndFrame()   == Process_Deferred_Deletion() (+ CRC)
+	//   Save()       == Process_Pending_Save_Game(): only right after EndFrame
+	// ═════════════════════════════════════════════
 	// ═════════════════════════════════════════════
 	// Registry: stable pools + entt hybrid, logic list, frame CRC, save/load, ghosts
 	//
@@ -2335,6 +2380,7 @@ struct ScratchTest
 		using Observer = std::function<void(InvalidReason, EntityObject*)>;
 		using LogicFn = std::function<void(EntityRegistry&, EntityObject&)>;
 		using PhaseFn = std::function<void(EntityRegistry&)>;
+		using RebuildFn = std::function<void(EntityRegistry&)>;
 
 		// Snapshot: list fixed before the first handler runs (original: Teams copy)
 		// Live:     objects created during the pass in a later slot run too
@@ -2345,8 +2391,32 @@ struct ScratchTest
 		static constexpr uint32_t MaxPoolCapacity = 1u << 22;
 		static constexpr uint32_t UniqueIDBase = 1000 * 1000; // ScenarioClass::Reset
 
+#pragma region Lifecycle
 		explicit EntityRegistry(uint32_t poolCapacity_ = 256) : poolCapacity { poolCapacity_ } {}
+		~EntityRegistry() override { this->DetachAllRefs(); }
 
+		void Reset()
+		{
+			this->DetachAllRefs();
+			for (auto& pPool : this->pools)
+				pPool.reset();
+
+			this->ecs = entt::registry { };
+			this->ghosts.clear();
+			this->logicList.clear();
+			this->uidMap.clear();
+			this->orderedScratch.clear();
+			this->typeScratch.clear();
+			this->hashScratch.Clear();
+			this->scenarioActive = false;
+			this->uniqueCounter = 0;
+			this->nextLogicSeq = 1;
+			this->frame = 0;
+			this->crc = 0;
+		}
+#pragma endregion
+
+#pragma region Observers
 		// Observers added while an Announce is running take effect afterwards
 		void AddObserver(Observer observer)
 		{
@@ -2356,10 +2426,23 @@ struct ScratchTest
 				this->observers.push_back(std::move(observer));
 		}
 
-		// ═════════════════════════════════════════
-		// Stable side: create / destroy / resolve
-		// ═════════════════════════════════════════
+		// Cloak / LimboAlive / OutsideMap: entity stays alive
+		void Announce(InvalidReason reason, EntityObject* pEntity)
+		{
+			++this->announceDepth;
+			for (size_t i = 0; i < this->observers.size(); ++i)
+				this->observers[i](reason, pEntity);
 
+			if (--this->announceDepth > 0 || this->pendingObservers.empty())
+				return;
+
+			for (Observer& observer : this->pendingObservers)
+				this->observers.push_back(std::move(observer));
+			this->pendingObservers.clear();
+		}
+#pragma endregion
+
+#pragma region StableObjects
 		// inLogic: join the logic list now (appended, like Logic.Add on Unlimbo).
 		// Pass false for limbo objects and for types run by a type pass
 		// (Team, Factory, House...), then SetActive(p, true) when placed.
@@ -2379,12 +2462,14 @@ struct ScratchTest
 		// leaveGhost: a fogged-view holder keeps the ID listed after death.
 		void Destroy(EntityObject* pEntity, bool leaveGhost = false)
 		{
-			if (!pEntity) return;
+			if (!pEntity)
+				return;
+
 			const EntityID id = pEntity->ID();
 			if (!this->PoolFor(pEntity->Type()).MarkDead(pEntity))
 				return;
 
-			this->ClearRefsFor(id);   // clears EntityRefs.
+			this->ClearRefsFor(id);
 
 			if (pEntity->IsPromoted() && this->ecs.valid(pEntity->ecs))
 				this->ecs.emplace_or_replace<DeadTag>(pEntity->ecs);
@@ -2393,21 +2478,6 @@ struct ScratchTest
 				this->ghosts.push_back(id);
 
 			this->Announce(InvalidReason::Deleted, pEntity);
-		}
-
-		// Cloak / LimboAlive / OutsideMap: entity stays alive
-		void Announce(InvalidReason reason, EntityObject* pEntity)
-		{
-			++this->announceDepth;
-			for (size_t i = 0; i < this->observers.size(); ++i)
-				this->observers[i](reason, pEntity);
-
-			if (--this->announceDepth > 0 || this->pendingObservers.empty())
-				return;
-
-			for (Observer& observer : this->pendingObservers)
-				this->observers.push_back(std::move(observer));
-			this->pendingObservers.clear();
 		}
 
 		EntityObject* Resolve(EntityID id)
@@ -2421,14 +2491,9 @@ struct ScratchTest
 			EntityPool* pPool = this->pools[static_cast<size_t>(id.Type())].get();
 			return pPool ? pPool->Find(id.Index(), id.Generation()) : nullptr;
 		}
+#pragma endregion
 
-		template<typename F>
-		void ForEach(AbstractIndex type, F&& func)
-		{
-			if (EntityPool* pPool = this->pools[static_cast<size_t>(type)].get())
-				pPool->ForEach(func);
-		}
-
+#pragma region UniqueID
 		// ═════════════════════════════════════════
 		// UniqueID (AbstractClass::Create_ID / ScenarioClass::Get_Unique_ID)
 		//
@@ -2480,10 +2545,9 @@ struct ScratchTest
 			const auto it = this->uidMap.find(uid);
 			return it != this->uidMap.end() ? this->Resolve(it->second) : nullptr;
 		}
+#pragma endregion
 
-		// ═════════════════════════════════════════
-		// Per-type access
-		// ═════════════════════════════════════════
+#pragma region PerTypeAccess
 		EntityPool* PoolOf(AbstractIndex type)
 		{
 			return this->pools[static_cast<size_t>(type)].get();
@@ -2518,6 +2582,13 @@ struct ScratchTest
 		}
 
 		template<typename F>
+		void ForEach(AbstractIndex type, F&& func)
+		{
+			if (EntityPool* pPool = this->pools[static_cast<size_t>(type)].get())
+				pPool->ForEach(func);
+		}
+
+		template<typename F>
 		void ForEachIn(AbstractIDType category, F&& func)
 		{
 			for (size_t i = 0; i < AbstractCount; ++i)
@@ -2536,10 +2607,9 @@ struct ScratchTest
 			this->ForEachIn(category, [&](EntityObject* p) { out.push_back(p); });
 			return out;
 		}
+#pragma endregion
 
-		// ═════════════════════════════════════════
-		// ECS side: promote / components / demote
-		// ═════════════════════════════════════════
+#pragma region EcsHybrid
 		entt::registry& Ecs() { return this->ecs; }
 		const entt::registry& Ecs() const { return this->ecs; }
 
@@ -2637,12 +2707,58 @@ struct ScratchTest
 			this->orderedScratch.swap(order);
 		}
 
+		// Same as ForEachOrdered, but does NOT exclude InactiveTag.
+		// Use this for systems that poll limbo / inactive objects:
+		//   - triggers (edge-triggered, not per-frame logic)
+		//   - behaviors on bullets / traps (may be inactive in the logic list
+		//     but still need their behavior ticked)
+		// Regular per-frame systems should keep using ForEachOrdered so
+		// garrisoned / limbo entities stay out of their sight.
+		template<typename... Cs, typename F>
+		void ForEachOrderedAll(F&& func)
+		{
+			std::vector<std::pair<uint64_t, entt::entity>> order;
+			order.swap(this->orderedScratch);
+			order.clear();
+
+			auto view = this->ecs.template view<StableRef, Cs...>(entt::exclude<DeadTag>);
+			for (const entt::entity e : view)
+				order.emplace_back(this->ecs.template get<StableRef>(e).Id.Value, e);
+
+			std::sort(order.begin(), order.end());
+
+			for (const auto& [key, e] : order)
+			{
+				if (!this->ecs.valid(e) || !this->ecs.template all_of<Cs...>(e))
+					continue;
+
+				EntityObject* pEntity = this->Resolve(EntityID { key });
+				if (pEntity)
+					func(*pEntity, this->ecs.template get<Cs>(e)...);
+			}
+
+			this->orderedScratch.swap(order);
+		}
+#pragma endregion
+
+#pragma region ComponentCodecs
+		// After a Load(), per-component: reserve vector capacity for n entities.
+		template<typename T>
+		void ReserveComponentSlots(size_t n)
+		{
+			this->ecs.storage<T>().reserve(n);
+		}
+
 		// Plain-data components that persist in saves and the CRC.
 		// Tag must be unique and identical on every client.
+		// Raw bytes are saved AND hashed, so padding is forbidden: padding is
+		// indeterminate and would make equal states hash differently.
 		template<typename T>
 		void RegisterPod(uint32_t tag)
 		{
 			static_assert(std::is_trivially_copyable_v<T> && !std::is_empty_v<T>, "POD data component only");
+			static_assert(std::has_unique_object_representations_v<T>,
+				"padding bytes would enter the save blob and StateHash: give T Save/Load instead");
 
 			if (tag == 0 || this->FindCodec(tag))
 				return;
@@ -2659,29 +2775,18 @@ struct ScratchTest
 					r.emplace_or_replace<T>(e, value);
 					return true;
 				};
-
-			const auto pos = std::lower_bound(this->codecs.begin(), this->codecs.end(), tag,
-				[](const ComponentCodec& c, uint32_t t) { return c.Tag < t; });
-			this->codecs.insert(pos, std::move(codec));
+			this->InsertCodec(std::move(codec));
 		}
 
-		// After a Load(), per-component: reserve vector capacity for n entities.
-		template<typename T>
-		void ReserveComponentSlots(entt::registry& ecs, size_t n)
-		{
-			ecs.storage<T>().reserve(n);
-		}
-
-	// Custom serialization for components that own heap data (vectors, maps, etc.).
-	// The Save callback is used BOTH for save/load and for StateHash, so it must
-	// be deterministic and must write exactly what Load reads back.
-	//
-	// Contract:
-	//   - save(const T&, ByteWriter&): append every field that Load will read.
-	//   - load(T&, ByteReader&): fill the default-constructed T from the bytes,
-	//                            return false on any inconsistency.
-	//   - Failures must leave T in a valid state (partial vectors are fine, just
-	//     don't leave dangling refs, and rely on the wrapper to discard the value).
+		// Custom serialization for components that own heap data (vectors, maps, etc.).
+		// The Save callback is used BOTH for save/load and for StateHash, so it must
+		// be deterministic and must write exactly what Load reads back.
+		//
+		// Contract:
+		//   - save(const T&, ByteWriter&): append every field that Load will read.
+		//   - load(T&, ByteReader&): fill the default-constructed T from the bytes,
+		//                            return false on any inconsistency.
+		//   - Failures must leave T in a valid state (the wrapper discards the value).
 		template<typename T>
 		void RegisterCodec(uint32_t tag,
 			std::function<void(const T&, ByteWriter&)> save,
@@ -2705,10 +2810,7 @@ struct ScratchTest
 					r.emplace_or_replace<T>(e, std::move(value));
 					return true;
 				};
-
-			const auto pos = std::lower_bound(this->codecs.begin(), this->codecs.end(), tag,
-				[](const ComponentCodec& c, uint32_t t) { return c.Tag < t; });
-			this->codecs.insert(pos, std::move(codec));
+			this->InsertCodec(std::move(codec));
 		}
 
 		template<typename T>
@@ -2739,10 +2841,23 @@ struct ScratchTest
 			}
 		}
 
-		// ═════════════════════════════════════════
-		// Logic (LogicClass::AI shape)
-		// ═════════════════════════════════════════
+		// Keyed by component type hash: the old `hash % 16` let two types collide
+		// and silently overwrite each other's hook. std::map keeps run order deterministic.
+		template<typename T>
+		void SetRebuildHook(RebuildFn hook)
+		{
+			this->rebuildHooks[entt::type_hash<T>::value()] = std::move(hook);
+		}
 
+		void RunRebuildHooks()
+		{
+			for (auto& [key, fn] : this->rebuildHooks)
+				if (fn)
+					fn(*this);
+		}
+#pragma endregion
+
+#pragma region Logic
 		// One handler per concrete type (the virtual AI() of that class).
 		// Not saved: register again after a load.
 		void SetLogic(AbstractIndex type, LogicFn fn)
@@ -2834,10 +2949,10 @@ struct ScratchTest
 					out.push_back(entry.Object->id);
 			return out;
 		}
+#pragma endregion
 
-		// ═════════════════════════════════════════
-		// Ghosts (dead but still visible under fog)
-		// ═════════════════════════════════════════
+#pragma region Ghosts
+		// Ghosts: dead but still visible under fog
 		bool HasGhost(EntityID id) const
 		{
 			for (const EntityID ghost : this->ghosts)
@@ -2859,11 +2974,9 @@ struct ScratchTest
 		}
 
 		size_t GhostCount() const { return this->ghosts.size(); }
+#pragma endregion
 
-		// ═════════════════════════════════════════
-		// Frame boundary + sync
-		// ═════════════════════════════════════════
-
+#pragma region FrameAndSync
 		// Process_Deferred_Deletion + CRC. Call once per frame after TickLogic.
 		void EndFrame()
 		{
@@ -2875,7 +2988,7 @@ struct ScratchTest
 		uint64_t FrameCRC() const { return this->crc; }
 		uint64_t Frame() const { return this->frame; }
 
-		// Pools + ghosts + logic order + registered ECS components
+		// Pools + ghosts + logic order + scenario counter + registered ECS components
 		uint64_t StateHash() const
 		{
 			uint64_t h = FnvOffset;
@@ -2899,35 +3012,9 @@ struct ScratchTest
 				h = FnvMix(h, b);
 			return h;
 		}
+#pragma endregion
 
-		void Reset()
-		{
-			for (auto& [id, vec] : this->refsByTarget)
-				for (RefNode* p : vec) { p->Value = 0; p->pHost = nullptr; }
-
-			this->refsByTarget.clear();
-
-			for (auto& pPool : this->pools) 
-				pPool.reset();
-
-			this->ecs = entt::registry { };
-			this->ghosts.clear();
-			this->logicList.clear();
-			this->uidMap.clear();
-			this->scenarioActive = false;
-			this->uniqueCounter = 0;
-			this->nextLogicSeq = 1;
-			this->orderedScratch.clear();
-			this->typeScratch.clear();
-			this->hashScratch.Clear();
-			this->frame = 0;
-			this->crc = 0;
-		}
-
-		// ═════════════════════════════════════════
-		// Save / load
-		// ═════════════════════════════════════════
-
+#pragma region SaveLoad
 		// Nothing may be pending: a save taken mid-frame would perturb only the
 		// client that saved (its freed slots would be recycled early).
 		bool CanSave() const
@@ -2954,7 +3041,7 @@ struct ScratchTest
 			w.Write<uint32_t>(this->uniqueCounter);
 
 			for (const auto& pPool : this->pools)
-				this->WritePool(w, pPool.get());
+				WritePool(w, pPool.get());
 
 			w.Write<uint32_t>(uint32_t(this->ghosts.size()));
 			for (const EntityID ghost : this->ghosts)
@@ -3004,12 +3091,12 @@ struct ScratchTest
 			PoolArray loaded;
 			for (size_t i = 0; i < AbstractCount; ++i)
 			{
-				if (!this->ReadPool(r, static_cast<AbstractIndex>(i), loaded[i]))
+				if (!ReadPool(r, static_cast<AbstractIndex>(i), loaded[i]))
 					return false;
 			}
 
 			std::vector<EntityID> loadedGhosts;
-			if (!this->ReadGhosts(r, loadedGhosts))
+			if (!ReadGhosts(r, loadedGhosts))
 				return false;
 
 			std::vector<LogicEntry> loadedLogic;
@@ -3024,7 +3111,7 @@ struct ScratchTest
 				return false;
 
 			std::unordered_map<uint32_t, EntityID> loadedUids;
-			if (!this->BuildUidMap(loaded, savedScenario != 0, savedCounter, loadedUids))
+			if (!BuildUidMap(loaded, savedScenario != 0, savedCounter, loadedUids))
 				return false;
 
 			this->scenarioActive = savedScenario != 0;
@@ -3041,7 +3128,9 @@ struct ScratchTest
 			this->RunRebuildHooks();
 			return true;
 		}
+#pragma endregion
 
+#pragma region RefTracking
 		// IEntityRefHost
 		void RegisterRef(RefNode& node) override
 		{
@@ -3050,42 +3139,28 @@ struct ScratchTest
 
 		void UnregisterRef(RefNode& node) override
 		{
-			auto it = this->refsByTarget.find(node.Value);
-			if (it == this->refsByTarget.end()) return;
-			auto& vec = it->second;
-			vec.erase(std::remove(vec.begin(), vec.end(), &node), vec.end());
-			if (vec.empty()) this->refsByTarget.erase(it);
+			const auto it = this->refsByTarget.find(node.Value);
+			if (it == this->refsByTarget.end())
+				return;
+
+			auto& nodes = it->second;
+			nodes.erase(std::remove(nodes.begin(), nodes.end(), &node), nodes.end());
+			if (nodes.empty())
+				this->refsByTarget.erase(it);
 		}
 
 		// Clear every EntityRef whose target is this ID
 		void ClearRefsFor(EntityID id)
 		{
-			auto it = this->refsByTarget.find(id.Value);
-			if (it == this->refsByTarget.end()) return;
-			for (RefNode* p : it->second) { p->Value = 0; p->pHost = nullptr; }
+			const auto it = this->refsByTarget.find(id.Value);
+			if (it == this->refsByTarget.end())
+				return;
+
+			for (RefNode* pNode : it->second)
+				*pNode = RefNode { };
 			this->refsByTarget.erase(it);
 		}
-
-		// Destructor body runs before member destruction, so refs are nulled
-		// before ecs destroys the components that hold them.
-		~EntityRegistry() override
-		{
-			for (auto& [id, vec] : this->refsByTarget)
-				for (RefNode* p : vec) { p->Value = 0; p->pHost = nullptr; }
-			this->refsByTarget.clear();
-		}
-
-		template<typename T>
-		void SetRebuildHook(std::function<void(EntityRegistry&)> hook)
-		{
-			this->rebuildHooks[static_cast<size_t>(entt::type_hash<T>::value()) % this->rebuildHooks.size()]
-				= std::move(hook);
-		}
-
-		void RunRebuildHooks()
-		{
-			for (auto& fn : this->rebuildHooks) if (fn) fn(*this);
-		}
+#pragma endregion
 
 	private:
 		using PoolArray = std::array<std::unique_ptr<EntityPool>, AbstractCount>;
@@ -3106,6 +3181,7 @@ struct ScratchTest
 			uint32_t Seq;
 		};
 
+#pragma region Internals
 		static bool IsLive(const LogicEntry& e)
 		{
 			return e.Object->isAlive && e.Object->active && e.Object->logicSeq == e.Seq;
@@ -3116,6 +3192,23 @@ struct ScratchTest
 			if (this->nextLogicSeq == 0)
 				this->nextLogicSeq = 1; // 0 is reserved for "not listed"
 			return this->nextLogicSeq++;
+		}
+
+		// Destructor body runs before member destruction, so refs are nulled
+		// before ecs destroys the components that hold them.
+		void DetachAllRefs()
+		{
+			for (auto& [id, nodes] : this->refsByTarget)
+				for (RefNode* pNode : nodes)
+					*pNode = RefNode { };
+			this->refsByTarget.clear();
+		}
+
+		void InsertCodec(ComponentCodec&& codec)
+		{
+			const auto pos = std::lower_bound(this->codecs.begin(), this->codecs.end(), codec.Tag,
+				[](const ComponentCodec& c, uint32_t t) { return c.Tag < t; });
+			this->codecs.insert(pos, std::move(codec));
 		}
 
 		const ComponentCodec* FindCodec(uint32_t tag) const
@@ -3136,6 +3229,51 @@ struct ScratchTest
 				this->ecs.remove<InactiveTag>(entity.ecs);
 			else
 				this->ecs.emplace_or_replace<InactiveTag>(entity.ecs);
+		}
+
+		void DropEcs(EntityObject& entity)
+		{
+			if (this->ecs.valid(entity.ecs))
+				this->ecs.destroy(entity.ecs);
+			entity.ecs = entt::null;
+		}
+
+		EntityPool& PoolFor(AbstractIndex type)
+		{
+			auto& pPool = this->pools[static_cast<size_t>(type)];
+			if (!pPool)
+				pPool = std::make_unique<EntityPool>(type, this->poolCapacity);
+			return *pPool;
+		}
+
+		void AssignUniqueID(EntityObject& entity)
+		{
+			if (!this->scenarioActive)
+				return; // original: Scen == NULL -> ID 0
+
+			entity.uniqueID = this->GetUniqueID();
+			this->uidMap.emplace(entity.uniqueID, entity.id);
+		}
+
+		// Process_Deferred_Deletion: drop stale logic entries first (their
+		// objects are about to be released), then ECS entities, then pool slots.
+		void Flush()
+		{
+			std::erase_if(this->logicList, [](const LogicEntry& e) { return !IsLive(e); });
+
+			for (auto& pPool : this->pools)
+			{
+				if (!pPool)
+					continue;
+
+				pPool->ForEachPending([this](EntityObject& e)
+				{
+					if (e.uniqueID != 0)
+						this->uidMap.erase(e.uniqueID);
+					this->DropEcs(e);
+				});
+				pPool->Flush();
+			}
 		}
 
 		void RunTypesLive(AbstractIDType group)
@@ -3170,19 +3308,12 @@ struct ScratchTest
 
 			this->typeScratch.swap(snapshot);
 		}
+#pragma endregion
 
-		void AssignUniqueID(EntityObject& entity)
-		{
-			if (!this->scenarioActive)
-				return; // original: Scen == NULL -> ID 0
-
-			entity.uniqueID = this->GetUniqueID();
-			this->uidMap.emplace(entity.uniqueID, entity.id);
-		}
-
+#pragma region SerializationHelpers
 		// Every UID must be unique, drawn from a scenario, and not above the counter
-		bool BuildUidMap(PoolArray& loaded, bool scenario, uint32_t counter,
-			std::unordered_map<uint32_t, EntityID>& out) const
+		static bool BuildUidMap(PoolArray& loaded, bool scenario, uint32_t counter,
+			std::unordered_map<uint32_t, EntityID>& out)
 		{
 			bool ok = true;
 			for (const auto& pPool : loaded)
@@ -3202,42 +3333,6 @@ struct ScratchTest
 			return ok;
 		}
 
-		void DropEcs(EntityObject& entity)
-		{
-			if (this->ecs.valid(entity.ecs))
-				this->ecs.destroy(entity.ecs);
-			entity.ecs = entt::null;
-		}
-
-		// Process_Deferred_Deletion: drop stale logic entries first (their
-		// objects are about to be released), then ECS entities, then pool slots.
-		void Flush()
-		{
-			std::erase_if(this->logicList, [](const LogicEntry& e) { return !IsLive(e); });
-
-			for (auto& pPool : this->pools)
-			{
-				if (!pPool)
-					continue;
-
-				pPool->ForEachPending([this](EntityObject& e)
-				{
-					if (e.uniqueID != 0)
-						this->uidMap.erase(e.uniqueID);
-					this->DropEcs(e);
-				});
-				pPool->Flush();
-			}
-		}
-
-		EntityPool& PoolFor(AbstractIndex type)
-		{
-			auto& pPool = this->pools[static_cast<size_t>(type)];
-			if (!pPool)
-				pPool = std::make_unique<EntityPool>(type, this->poolCapacity);
-			return *pPool;
-		}
-
 		// ── Logic list: [count] then EntityID per live entry, in order ──
 		void WriteLogicList(ByteWriter& w) const
 		{
@@ -3249,7 +3344,7 @@ struct ScratchTest
 
 		// Every listed ID must resolve to an occupied, active, not-yet-listed
 		// object, and every active object must be listed.
-		bool ReadLogicList(ByteReader& r, PoolArray& loaded, std::vector<LogicEntry>& out) const
+		static bool ReadLogicList(ByteReader& r, PoolArray& loaded, std::vector<LogicEntry>& out)
 		{
 			const uint32_t count = r.Read<uint32_t>();
 			if (!r.Ok || uint64_t(count) * sizeof(uint64_t) > r.Remaining())
@@ -3415,38 +3510,41 @@ struct ScratchTest
 			}
 			return true;
 		}
+#pragma endregion
 
-	private:
-
-		bool scenarioActive { };
+#pragma region RegistryData
+		// ── hot scalars: 8-byte first, bool last (no interior padding) ──
+		uint64_t frame { };
+		uint64_t crc { };
 		uint32_t uniqueCounter { };
-
 		uint32_t poolCapacity { };
 		uint32_t announceDepth { };
 		uint32_t nextLogicSeq { 1 };
+		bool scenarioActive { };
 
-		uint64_t frame { };
-		uint64_t crc { };
-
-		mutable ByteWriter hashScratch { };                                  // reused by StateHash
-
-		entt::registry ecs { };
+		// ── per-frame state ──
 		PoolArray pools { };
+		entt::registry ecs { };
+		std::vector<LogicEntry> logicList { };                  // activation order
+		std::array<LogicFn, AbstractCount> logicFns { };
 
+		// ── lookup / tracking ──
+		std::unordered_map<uint32_t, EntityID> uidMap { };      // lookup only, never iterated
+		std::unordered_map<uint64_t, std::vector<RefNode*>> refsByTarget { }; // for efficient ref clearing
 		std::vector<EntityID> ghosts { };
+
+		// ── reused scratch buffers ──
+		mutable ByteWriter hashScratch { };                                // reused by StateHash
+		std::vector<std::pair<uint64_t, entt::entity>> orderedScratch { }; // reused by ForEachOrdered
+		std::vector<EntityObject*> typeScratch { };                        // reused by snapshot passes
+
+		// ── cold: configured once ──
 		std::vector<ComponentCodec> codecs { };
 		std::vector<Observer> observers { };
-		std::vector<Observer> pendingObservers { }; // added during an Announce
+		std::vector<Observer> pendingObservers { };             // added during an Announce
 		std::vector<PhaseFn> phases { };
-		std::vector<LogicEntry> logicList { }; // activation order
-		std::vector<std::pair<uint64_t, entt::entity>> orderedScratch { };   // reused by ForEachOrdered
-		std::vector<EntityObject*> typeScratch { };                          // reused by snapshot passes
-
-		std::array<LogicFn, AbstractCount> logicFns { };
-		std::array<std::function<void(EntityRegistry&)>, 16> rebuildHooks { };
-
-		std::unordered_map<uint32_t, EntityID> uidMap { }; // lookup only, never iterated
-		std::unordered_map<uint64_t, std::vector<RefNode*>> refsByTarget { }; // for efficient ref clearing
+		std::map<entt::id_type, RebuildFn> rebuildHooks { };
+#pragma endregion
 	};
 
 	// ═════════════════════════════════════════════
@@ -3487,11 +3585,85 @@ struct ScratchTest
 
 	static void RegisterTargetingPods(EntityRegistry& reg)
 	{
-		reg.RegisterPod<TargetableComponent>(3);
+		EntityRegistry::RegisterAuto<TargetableComponent>(reg, 3);
 		reg.RegisterPod<CloakComponent>(4);
+		reg.RegisterPod<TargetPriorityComponent>(6);
 	}
 
 	enum class TargetMode : uint8_t { Auto, Explicit };
+
+	struct GarrisonComponent
+	{
+		std::vector<EntityID> Occupants;   // EntityIDs, not EntityObject*: survives destroy order
+		int32_t MaxSlots = 5;
+
+		// ── Serialization lives with the data ──
+		void Save(ByteWriter& w) const
+		{
+			w.Write<uint32_t>(uint32_t(this->Occupants.size()));
+			for (const EntityID id : this->Occupants)
+				w.Write<uint64_t>(id.Value);
+			w.Write<int32_t>(this->MaxSlots);
+		}
+
+		bool Load(ByteReader& r)
+		{
+			const uint32_t n = r.Read<uint32_t>();
+			if (!r.Ok || n > 64) return false;         // hard bound on hostile blobs
+			this->Occupants.clear();
+			this->Occupants.reserve(n);                // one alloc, not log(n)
+			for (uint32_t i = 0; i < n; ++i)
+			{
+				const uint64_t v = r.Read<uint64_t>();
+				if (!r.Ok) return false;
+				this->Occupants.push_back(EntityID { v });
+			}
+			this->MaxSlots = r.Read<int32_t>();
+			return r.Ok;
+		}
+	};
+
+	struct GarrisonedComponent
+	{
+		EntityID ContainerId { };
+		int32_t  Slot = 0;
+
+		void Save(ByteWriter& w) const
+		{
+			w.Write<uint64_t>(ContainerId.Value);
+			w.Write<int32_t>(Slot);
+		}
+
+		bool Load(ByteReader& r)
+		{
+			ContainerId = EntityID { r.Read<uint64_t>() };
+			Slot = r.Read<int32_t>();
+			return r.Ok;
+		}
+	};
+
+	// ═════════════════════════════════════════════
+	// Effective position: container's for garrisoned entities, own for others.
+	// Used by IsValidTarget so range checks are always against where the entity
+	// actually is, not where it was before entering a garrison.
+	// ═════════════════════════════════════════════
+	static bool GetEffectivePosition(EntityRegistry& reg, EntityObject* p, Position& out)
+	{
+		if (!p) return false;
+		if (const auto* gc = reg.Get<GarrisonedComponent>(p))
+		{
+			EntityObject* container = reg.Resolve(gc->ContainerId);
+			if (!container || !container->IsAlive()) return false;
+			const auto* cp = reg.Get<Position>(container);
+			if (!cp) return false;
+			out = *cp;
+			return true;
+		}
+		const auto* pos = reg.Get<Position>(p);
+		if (!pos) return false;
+		out = *pos;
+		return true;
+	}
 
 	static bool IsValidTarget(EntityRegistry& reg, EntityObject* firer,
 							  EntityObject* target, TargetMode mode = TargetMode::Auto)
@@ -3506,6 +3678,9 @@ struct ScratchTest
 
 		if (const auto* c = reg.Get<CloakComponent>(target))
 			if (c->Cloaked) return false;
+
+		if (reg.Get<GarrisonedComponent>(target) != nullptr)
+			return false;
 
 		const auto* ft = reg.Get<TargetingComponent>(firer);
 		const auto* tt = reg.Get<TargetableComponent>(target);
@@ -3523,13 +3698,29 @@ struct ScratchTest
 		if (!HasPolicy(tt->Policy, required)) return false;
 
 		// 3. Range
-		const auto* fp = reg.Get<Position>(firer);
-		const auto* tp = reg.Get<Position>(target);
-		if (!fp || !tp) return false;
-		const int64_t dx = int64_t(tp->X) - fp->X;
-		const int64_t dy = int64_t(tp->Y) - fp->Y;
+		Position fp { }, tp { };
+		if (!GetEffectivePosition(reg, firer, fp)) return false;
+		if (!GetEffectivePosition(reg, target, tp)) return false;
+		const int64_t dx = int64_t(tp.X) - fp.X;
+		const int64_t dy = int64_t(tp.Y) - fp.Y;
+		return dx * dx + dy * dy <= int64_t(ft->Radius) * ft->Radius;
+	}
 
-		return dx * dx + dy * dy  <= int64_t(ft->Radius) * ft->Radius;
+	// ═════════════════════════════════════════════
+	// Called on every garrison state change (enter, exit, container death).
+	// Keeps the current target if it is still valid from the new effective
+	// position; clears it otherwise so the next targeting pass re-acquires.
+	// Idempotent: safe to call when the firer has no TargetingComponent,
+	// no target, or a target that already auto-cleared.
+// ═════════════════════════════════════════════
+	static void ReevaluateGarrisonTarget(EntityRegistry& reg, EntityObject* infantry)
+	{
+		auto* ft = reg.Get<TargetingComponent>(infantry);
+		if (!ft || !ft->Target.IsValid()) return;
+
+		EntityObject* cur = reg.Resolve(ft->Target.Get());
+		if (!IsValidTarget(reg, infantry, cur, TargetMode::Auto))
+			ft->Target.Reset();
 	}
 
 	static bool IsBlocking(EntityRegistry& reg, EntityObject* p)
@@ -3713,6 +3904,21 @@ struct ScratchTest
 		EntityID Owner { };
 		TargetableFlag Flag = TargetableFlag::None;
 		TargetPolicy   Policy = TargetPolicy::Auto | TargetPolicy::Explicit | TargetPolicy::Blocks;
+
+		void Save(ByteWriter& w) const
+		{
+			w.Write<uint64_t>(this->Owner.Value);
+			w.WriteEnum(this->Flag);
+			w.WriteEnum(this->Policy);
+		}
+
+		bool Load(ByteReader& r)
+		{
+			this->Owner = EntityID { r.Read<uint64_t>() };
+			this->Flag = r.ReadEnum<TargetableFlag>();
+			this->Policy = r.ReadEnum<TargetPolicy>();
+			return r.Ok;
+		}
 	};
 
 	struct TargetingComponent
@@ -3721,7 +3927,43 @@ struct ScratchTest
 		int32_t LastTargetingFrame = -1;
 		TargetableFlag LastTargetableFlag = TargetableFlag::None;
 		int32_t Radius = 2048;
+		bool CanFireWhileGarrisoned = false;
 	};
+
+// TargetPriorityComponent
+// Per-firer weights for target selection. Weight 0 → skip that category.
+// DefaultWeight handles flags not in the table (0 disables unlisted targets).
+//
+// Layout: Entries[8] (8×8=64) + EntryCount(4) + Mode(4) + DefaultWeight(4) = 76,
+// alignof 4, no padding → RegisterPod is safe.
+// ═════════════════════════════════════════════
+	struct TargetPriorityComponent
+	{
+		struct Entry { TargetableFlag Flag; int32_t Weight; };
+		static constexpr int32_t MaxEntries = 8;
+
+		Entry   Entries[MaxEntries] { };
+		int32_t EntryCount = 0;
+		int32_t Mode = 0;   // 0 = Specific, 1 = Random
+		int32_t DefaultWeight = 0;   // weight for targets not in the table
+
+		void Add(TargetableFlag flag, int32_t weight)
+		{
+			if (this->EntryCount >= MaxEntries) return;
+			this->Entries[this->EntryCount++] = { flag, weight };
+		}
+
+		int32_t WeightFor(TargetableFlag targetFlag) const
+		{
+			int32_t best = this->DefaultWeight;
+			for (int32_t i = 0; i < this->EntryCount; ++i)
+				if (HasFlag(targetFlag, this->Entries[i].Flag))
+					if (this->Entries[i].Weight > best) best = this->Entries[i].Weight;
+			return best;
+		}
+	};
+
+	static_assert(sizeof(TargetPriorityComponent) == 76, "layout changed; save format may break");
 
 	// Multiple ECS component types holding EntityRefs, all cleared together.
 	struct TurretComponent { EntityRef<EntityID> Target; int32_t Range = 100; };
@@ -6848,159 +7090,142 @@ struct ScratchTest
 		CHECK(reg.Resolve(ft->Target.Get()) == target);
 	}
 
+	static EntityObject* SpawnLayerTarget(EntityRegistry& reg, GridRng& rng, Layer layer)
+	{
+		EntityObject* p = reg.Create(AbstractIndex::Unit);
+		if (!p)
+			return nullptr;
+
+		reg.Add<Health>(p, Health { 100 });
+		reg.Add<Position>(p, Position { rng.Range(0, RA2WorldExtent - 1), rng.Range(0, RA2WorldExtent - 1) });
+		reg.Add<CloakComponent>(p, CloakComponent { false });
+		auto* tc = reg.Add<TargetableComponent>(p);
+		tc->Owner = p->ID();
+		tc->Flag = LayerFlag(layer);
+		return p;
+	}
+	
+	static EntityObject* SpawnLayerFirer(EntityRegistry& reg, GridRng& rng, TargetableFlag cap, int32_t radius)
+	{
+		EntityObject* p = reg.Create(AbstractIndex::Unit);
+		if (!p)
+			return nullptr;
+
+		reg.Add<Health>(p, Health { 100 });
+		reg.Add<Position>(p, Position { rng.Range(0, RA2WorldExtent - 1), rng.Range(0, RA2WorldExtent - 1) });
+		auto* ft = reg.Add<TargetingComponent>(p);
+		ft->LastTargetableFlag = cap;
+		ft->Radius = radius;
+		return p;
+	}
+
+	static void RunTargetingFrames(EntityRegistry& reg, SpatialGrid& grid, int frames)
+	{
+		for (int i = 0; i < frames; ++i)
+		{
+			TargetingPassGrid(reg, grid);
+			reg.EndFrame();
+		}
+	}
+
+	static int CountWithTarget(EntityRegistry& reg, const std::vector<EntityObject*>& firers, TargetableFlag cap)
+	{
+		int n = 0;
+		for (EntityObject* f : firers)
+		{
+			const auto* ft = reg.Get<TargetingComponent>(f);
+			if (ft && ft->LastTargetableFlag == cap && ft->Target.IsValid())
+				++n;
+		}
+		return n;
+	}
+
+	// Ground truth: does ANY valid target exist for this firer?
+	static bool HasAnyValidTarget(EntityRegistry& reg, EntityObject* firer, TargetMode mode)
+	{
+		for (EntityObject* p : reg.Objects(AbstractIndex::Unit))
+			if (IsValidTarget(reg, firer, p, mode))
+				return true;
+		return false;
+	}
+
+	// The pass must find a target if and only if one exists, and it must be valid.
+	static int VerifyFirers(EntityRegistry& reg, const std::vector<EntityObject*>& firers)
+	{
+		int withTarget = 0;
+		for (EntityObject* f : firers)
+		{
+			const auto* ft = reg.Get<TargetingComponent>(f);
+			CHECK(ft != nullptr);
+			if (!ft)
+				continue;
+
+			CHECK(ft->Target.IsValid() == HasAnyValidTarget(reg, f, TargetMode::Auto));
+			if (!ft->Target.IsValid())
+				continue;
+
+			CHECK(IsValidTarget(reg, f, reg.Resolve(ft->Target.Get())));
+			++withTarget;
+		}
+		return withTarget;
+	}
+
 	static void TestTargetingMixedLayersAtScale()
 	{
-		constexpr int NumGround = 2000;
-		constexpr int NumAir = 2000;
-		constexpr int NumUnder = 1000;
-		constexpr int NumFirersG = 300;
-		constexpr int NumFirersA = 150;
-		constexpr int NumFirersU = 50;
+		constexpr int NumGround = 2000, NumAir = 2000, NumUnder = 1000;
+		constexpr int NumFirersG = 300, NumFirersA = 150, NumFirersU = 50;
 		constexpr int Total = NumGround + NumAir + NumUnder + NumFirersG + NumFirersA + NumFirersU;
+		constexpr int32_t Radius = 4096;
 
 		EntityRegistry reg(Total + 64);
 		RegisterTestComponents(reg);
 		RegisterTargetingPods(reg);
-
 		GridRng rng;
-		auto spawnTarget = [&](Layer layer)
-			{
-				EntityObject* p = reg.Create(AbstractIndex::Unit);
-				reg.Add<Health>(p, Health { 100 });
-				reg.Add<Position>(p, Position { rng.Range(0, RA2WorldExtent - 1),
-												rng.Range(0, RA2WorldExtent - 1) });
-				auto* tc = reg.Add<TargetableComponent>(p);
-				tc->Flag = LayerFlag(layer);
-				tc->Owner = p->ID();
-				tc->Policy = TargetPolicy::Auto | TargetPolicy::Explicit | TargetPolicy::Blocks;
 
-				reg.Add<CloakComponent>(p, CloakComponent { false });
-			};
-		for (int i = 0; i < NumGround; ++i) spawnTarget(Layer::Ground);
-		for (int i = 0; i < NumAir; ++i) spawnTarget(Layer::Air);
-		for (int i = 0; i < NumUnder; ++i) spawnTarget(Layer::Underground);
+		for (int i = 0; i < NumGround; ++i) SpawnLayerTarget(reg, rng, Layer::Ground);
+		for (int i = 0; i < NumAir; ++i)    SpawnLayerTarget(reg, rng, Layer::Air);
+		for (int i = 0; i < NumUnder; ++i)  SpawnLayerTarget(reg, rng, Layer::Underground);
 
 		std::vector<EntityObject*> firers;
-		auto spawnFirer = [&](TargetableFlag cap)
+		const auto addFirers = [&](int n, TargetableFlag cap)
 			{
-				EntityObject* p = reg.Create(AbstractIndex::Unit);
-				reg.Add<Health>(p, Health { 100 });
-				reg.Add<Position>(p, Position { rng.Range(0, RA2WorldExtent - 1),
-												rng.Range(0, RA2WorldExtent - 1) });
-				auto* ft = reg.Add<TargetingComponent>(p);
-				ft->LastTargetableFlag = cap;
-				ft->Radius = 4096;
-				firers.push_back(p);
+				for (int i = 0; i < n; ++i)
+					firers.push_back(SpawnLayerFirer(reg, rng, cap, Radius));
 			};
-		for (int i = 0; i < NumFirersG; ++i) spawnFirer(TargetableFlag::Unit);
-		for (int i = 0; i < NumFirersA; ++i) spawnFirer(TargetableFlag::Aircraft);
-		for (int i = 0; i < NumFirersU; ++i) spawnFirer(TargetableFlag::Underground);
+		addFirers(NumFirersG, TargetableFlag::Unit);
+		addFirers(NumFirersA, TargetableFlag::Aircraft);
+		addFirers(NumFirersU, TargetableFlag::Underground);
 
 		SpatialGrid grid(RA2WorldExtent, RA2WorldExtent, 1024);
 
-		// Helper: verify every firer's target is valid and of the right layer
-		auto verifyAll = [&](bool expectValid)
-			{
-				int found = 0;
-				for (EntityObject* f : firers)
-				{
-					auto* ft = reg.Get<TargetingComponent>(f);
-					CHECK(ft->Target.IsValid() == expectValid);
-					if (ft->Target.IsValid() != expectValid) continue;
-					if (expectValid)
-					{
-						EntityObject* t = reg.Resolve(ft->Target.Get());
-						CHECK(t != nullptr);
-						if (!t) continue;
-						const auto* tc = reg.Get<TargetableComponent>(t);
-						const auto* cc = reg.Get<CloakComponent>(t);
-						CHECK(tc != nullptr);
-						CHECK(cc == nullptr || !cc->Cloaked);
-						if (tc) CHECK(HasFlag(tc->Flag, ft->LastTargetableFlag));
-						++found;
-					}
-				}
-				return found;
-			};
-
-		// Tick set 1: everyone acquires
-		auto t0 = std::chrono::steady_clock::now();
-		for (int frame = 0; frame < 5; ++frame)
+		// 1. everyone acquires what exists
 		{
-			TargetingPassGrid(reg, grid);
-			reg.EndFrame();
+			ScopedTimer timer("mixed-layer: 5 frames");
+			RunTargetingFrames(reg, grid, 5);
 		}
-		auto us = std::chrono::duration_cast<std::chrono::microseconds>(
-			std::chrono::steady_clock::now() - t0).count() / 5;
-		Debug::Log("[entity_test] Mixed-layer targeting: %d targets, %d firers, 5 frames = %lld us/frame\n",
-			NumGround + NumAir + NumUnder, NumFirersG + NumFirersA + NumFirersU,
-			(long long)us);
-		CHECK(verifyAll(true) == int(firers.size()));
+		LOG("mixed-layer: %d/%d firers hold a target\n", VerifyFirers(reg, firers), int(firers.size()));
 
-		// Tick set 2: cloak every other target (by spawn parity, tracked explicitly)
-		int toggled = 0;
+		// 2. cloak every other target
 		int idx = 0;
 		for (EntityObject* p : reg.Objects(AbstractIndex::Unit))
-		{
-			auto* tc = reg.Get<TargetableComponent>(p);
-			if (!tc) continue;
-			auto* cc = reg.Get<CloakComponent>(p);
-			if (!cc) continue;
-			cc->Cloaked = (idx++ % 2 == 0);
-			if (cc->Cloaked) {
-				reg.Announce(InvalidReason::Cloak, p);
-			}
+			if (reg.Get<CloakComponent>(p))
+				SetCloaked(reg, p, idx++ % 2 == 0);
+		CHECK(idx == NumGround + NumAir + NumUnder);
 
-			++toggled;
-		}
-		CHECK(toggled == NumGround + NumAir + NumUnder);
+		RunTargetingFrames(reg, grid, 3);
+		VerifyFirers(reg, firers);   // edge firers may legitimately have none: the oracle decides
 
-		for (int frame = 0; frame < 5; ++frame)
-		{
-			TargetingPassGrid(reg, grid);
-			reg.EndFrame();
-		}
-		// Roughly half the targets are now cloaked, but density is high enough
-		// that every firer should still find a visible one. verifyAll also asserts
-		// no firer picked a cloaked target.
-		CHECK(verifyAll(true) == int(firers.size()));
-
-		// Tick set 3: every air target goes underground — anti-air loses all options
+		// 3. all air targets go underground
 		for (EntityObject* p : reg.Objects(AbstractIndex::Unit))
 		{
 			auto* tc = reg.Get<TargetableComponent>(p);
-			if (!tc) continue;
-			if (HasFlag(tc->Flag, TargetableFlag::Aircraft))
+			if (tc && HasFlag(tc->Flag, TargetableFlag::Aircraft))
 				tc->Flag = LayerFlag(Layer::Underground);
 		}
-		for (int frame = 0; frame < 3; ++frame)
-		{
-			TargetingPassGrid(reg, grid);
-			reg.EndFrame();
-		}
 
-		int airWithTarget = 0, groundWithTarget = 0, underWithTarget = 0;
-		for (EntityObject* f : firers)
-		{
-			auto* ft = reg.Get<TargetingComponent>(f);
-			const bool has = ft->Target.IsValid();
-			if (ft->LastTargetableFlag == TargetableFlag::Aircraft)   airWithTarget += has;
-			if (ft->LastTargetableFlag == TargetableFlag::Unit)       groundWithTarget += has;
-			if (ft->LastTargetableFlag == TargetableFlag::Underground) underWithTarget += has;
-		}
-		CHECK(airWithTarget == 0);                        // air targets all gone
-		CHECK(groundWithTarget == NumFirersG);               // unaffected
-		CHECK(underWithTarget == NumFirersU);               // now more options, all valid
-
-		// Every underground firer's target is truly underground
-		for (EntityObject* f : firers)
-		{
-			auto* ft = reg.Get<TargetingComponent>(f);
-			if (ft->LastTargetableFlag != TargetableFlag::Underground) continue;
-			if (!ft->Target.IsValid()) continue;
-			const auto* tc = reg.Get<TargetableComponent>(reg.Resolve(ft->Target.Get()));
-			CHECK(tc && HasFlag(tc->Flag, TargetableFlag::Underground));
-		}
+		RunTargetingFrames(reg, grid, 3);
+		VerifyFirers(reg, firers);
+		CHECK(CountWithTarget(reg, firers, TargetableFlag::Aircraft) == 0);   // deterministic
 	}
 
 	static void TestTargetingTransitionsSurviveSaveLoad()
@@ -7060,7 +7285,7 @@ struct ScratchTest
 		RegisterTargetingPods(loaded);
 		CHECK(loaded.Load(blob));
 
-		// POD state (Health / Position / Targetable / Cloak) must match
+		// Saved state (Health / Position / Targetable / Cloak) must match
 		CHECK(live.StateHash() == loaded.StateHash());
 		CHECK(live.FrameCRC() == loaded.FrameCRC());
 		for (const EntityID id : targetIDs)
@@ -7099,13 +7324,11 @@ struct ScratchTest
 					EntityObject* t = reg.Resolve(id);
 					if (!t) continue;
 					auto* tc = reg.Get<TargetableComponent>(t);
-					auto* cc = reg.Get<CloakComponent>(t);
-					if (!tc || !cc) continue;
+					if (!tc || !reg.Get<CloakComponent>(t)) continue;
 					tc->Flag = HasFlag(tc->Flag, TargetableFlag::Aircraft)
 						? LayerFlag(Layer::Ground)
 						: LayerFlag(Layer::Air);
-					cc->Cloaked = (i++ % 2 == 0);
-					if (cc->Cloaked) reg.Announce(InvalidReason::Cloak, t);
+					SetCloaked(reg, t, i++ % 2 == 0);
 				}
 			};
 		transition(live, targetIDs);
@@ -7116,7 +7339,7 @@ struct ScratchTest
 
 		for (int f = 0; f < 5; ++f)
 		{
-			TargetingPassGrid(live, gridA);   live.EndFrame();
+			TargetingPassGrid(live, gridA);     live.EndFrame();
 			TargetingPassGrid(loaded, gridB);   loaded.EndFrame();
 
 			for (const auto& fr : firers)
@@ -7141,42 +7364,30 @@ struct ScratchTest
 	// ═════════════════════════════════════════════
 // Garrison components
 // ═════════════════════════════════════════════
-	struct GarrisonComponent
+
+	// ═════════════════════════════════════════════
+	// Prune dead references from every Occupants list.
+	// Run once per frame after TickLogic: dead occupants were Destroy()'d
+	// during the frame, so this reclaims their slots for the next Enters.
+	//
+	// Leaves GarrisonedComponent::Slot values stale. That field is advisory
+	// (nothing reads it in the current code); if a future system needs it,
+	// renumber here instead of erasing.
+	// ═════════════════════════════════════════════
+	static void PruneDeadGarrisonOccupants(EntityRegistry& reg)
 	{
-		std::vector<EntityID> Occupants;   // EntityIDs, not EntityObject*: survives destroy order
-		int32_t MaxSlots = 5;
-
-		// ── Serialization lives with the data ──
-		void Save(ByteWriter& w) const
+		reg.ForEachIn(AbstractIDType::Object, [&reg](EntityObject* p)
 		{
-			w.Write<uint32_t>(uint32_t(this->Occupants.size()));
-			for (const EntityID id : this->Occupants)
-				w.Write<uint64_t>(id.Value);
-			w.Write<int32_t>(this->MaxSlots);
-		}
+				auto* g = reg.Get<GarrisonComponent>(p);
+				if (!g || g->Occupants.empty()) return;
 
-		bool Load(ByteReader& r)
-		{
-			const uint32_t n = r.Read<uint32_t>();
-			if (!r.Ok || n > 64) return false;         // hard bound on hostile blobs
-			this->Occupants.clear();
-			this->Occupants.reserve(n);                // one alloc, not log(n)
-			for (uint32_t i = 0; i < n; ++i)
-			{
-				const uint64_t v = r.Read<uint64_t>();
-				if (!r.Ok) return false;
-				this->Occupants.push_back(EntityID { v });
-			}
-			this->MaxSlots = r.Read<int32_t>();
-			return r.Ok;
-		}
-	};
-
-	struct GarrisonedComponent
-	{
-		EntityID ContainerId { };
-		int32_t  Slot = 0;
-	};
+				auto& occ = g->Occupants;
+				occ.erase(
+					std::remove_if(occ.begin(), occ.end(),
+						[&reg](const EntityID id) { return reg.Resolve(id) == nullptr; }),
+					occ.end());
+		});
+	}
 
 	static void RegisterGarrisonComponents(EntityRegistry& reg)
 	{
@@ -7187,24 +7398,42 @@ struct ScratchTest
 	static bool EnterGarrison(EntityRegistry& reg, EntityObject* building, EntityObject* infantry)
 	{
 		if (!building || !infantry) return false;
-
 		auto* g = reg.Get<GarrisonComponent>(building);
-		if (!g) return false;                                                // no garrison slot
-		if (int32_t(g->Occupants.size()) >= g->MaxSlots) return false;       // full
-		if (!infantry->IsActive()) return false;                             // already off-map
-		if (reg.Get<GarrisonedComponent>(infantry) != nullptr) return false; // already inside
+		if (!g) return false;
+		if (int32_t(g->Occupants.size()) >= g->MaxSlots) return false;
+		if (!infantry->IsActive()) return false;
+		if (reg.Get<GarrisonedComponent>(infantry) != nullptr) return false;
 
 		g->Occupants.push_back(infantry->ID());
 		reg.Add<GarrisonedComponent>(infantry, GarrisonedComponent {
 			building->ID(),
 			int32_t(g->Occupants.size()) - 1 });
 
-		// Leaving the map: inactive, out of the grid, but NOT destroyed.
 		reg.SetActive(infantry, false);
+		ReevaluateGarrisonTarget(reg, infantry);    // <── NEW
 		return true;
 	}
 
-	// Called from the destroy observer: free every occupant.
+	static bool ExitGarrison(EntityRegistry& reg, EntityObject* infantry)
+	{
+		auto* gc = reg.Get<GarrisonedComponent>(infantry);
+		if (!gc) return false;
+
+		if (EntityObject* building = reg.Resolve(gc->ContainerId))
+		{
+			if (auto* g = reg.Get<GarrisonComponent>(building))
+			{
+				auto& occ = g->Occupants;
+				occ.erase(std::remove(occ.begin(), occ.end(), infantry->ID()), occ.end());
+			}
+		}
+
+		reg.Remove<GarrisonedComponent>(infantry);
+		reg.SetActive(infantry, true);
+		ReevaluateGarrisonTarget(reg, infantry);    // <── NEW
+		return true;
+	}
+
 	static void FreeGarrisonOnDestroy(EntityRegistry& reg, EntityObject* building)
 	{
 		auto* g = reg.Get<GarrisonComponent>(building);
@@ -7216,12 +7445,11 @@ struct ScratchTest
 		for (const EntityID id : ids)
 		{
 			EntityObject* occ = reg.Resolve(id);
-			if (!occ || !occ->IsAlive()) continue;   // occupant died first: no work
+			if (!occ || !occ->IsAlive()) continue;
 
 			reg.Remove<GarrisonedComponent>(occ);
-			reg.SetActive(occ, true);                // freed: visible, in grid next rebuild
-
-			CHECK(occ->IsAlive());
+			reg.SetActive(occ, true);
+			ReevaluateGarrisonTarget(reg, occ);    // <── NEW
 		}
 	}
 
@@ -7378,12 +7606,673 @@ struct ScratchTest
 		CHECK(loaded.Resolve(building->ID()) == nullptr);
 	}
 
+	static void TestGarrisonOccupantDiesWhileGarrisoned()
+	{
+		EntityRegistry reg(64);
+		RegisterTestComponents(reg);
+		RegisterScriptingPods(reg);
+		RegisterGarrisonComponents(reg);
+
+		EntityObject* building = reg.Create(AbstractIndex::Building);
+		reg.Add<Health>(building, Health { 1000 });
+		auto* g = reg.Add<GarrisonComponent>(building);
+		g->MaxSlots = 2;
+
+		auto makeInf = [&](int32_t x)
+			{
+				EntityObject* p = reg.Create(AbstractIndex::Infantry);
+				reg.Add<Health>(p, Health { 100 });
+				reg.Add<Position>(p, Position { x, 0 });
+				return p;
+			};
+
+		EntityObject* a = makeInf(100);
+		EntityObject* b = makeInf(200);
+		CHECK(EnterGarrison(reg, building, a));
+		CHECK(EnterGarrison(reg, building, b));
+		CHECK(g->Occupants.size() == 2);
+
+		// Kill A mid-operation. Its slot is not yet reclaimed.
+		reg.Destroy(a);
+		CHECK(g->Occupants.size() == 2);           // still 2, one dead
+
+		// A new entrant is refused: capacity looks full.
+		EntityObject* c = makeInf(300);
+		CHECK(!EnterGarrison(reg, building, c));   // expected reject
+
+		// Prune runs (at EndFrame in the real game).
+		PruneDeadGarrisonOccupants(reg);
+		CHECK(g->Occupants.size() == 1);           // 1 alive remains
+
+		// Now C can enter.
+		CHECK(EnterGarrison(reg, building, c));
+		CHECK(g->Occupants.size() == 2);
+		CHECK(reg.Get<GarrisonedComponent>(c) != nullptr);
+
+		reg.EndFrame();
+	}
+
+	static void TestGarrisonDestroyWithMixedOccupants()
+	{
+		EntityRegistry reg(64);
+		RegisterTestComponents(reg);
+		RegisterTargetingPods(reg);
+		RegisterGarrisonComponents(reg);
+
+		EntityObject* building = reg.Create(AbstractIndex::Building);
+		reg.Add<Health>(building, Health { 1000 });
+		reg.Add<Position>(building, Position { 0, 0 });
+		reg.Add<GarrisonComponent>(building);
+
+		EntityObject* alive1 = reg.Create(AbstractIndex::Infantry);
+		reg.Add<Health>(alive1, Health { 100 });
+		EntityObject* dead1 = reg.Create(AbstractIndex::Infantry);
+		reg.Add<Health>(dead1, Health { 100 });
+		EntityObject* alive2 = reg.Create(AbstractIndex::Infantry);
+		reg.Add<Health>(alive2, Health { 100 });
+
+		EnterGarrison(reg, building, alive1);
+		EnterGarrison(reg, building, dead1);
+		EnterGarrison(reg, building, alive2);
+
+		reg.Destroy(dead1);
+		PruneDeadGarrisonOccupants(reg);
+		CHECK(reg.Get<GarrisonComponent>(building)->Occupants.size() == 2);
+
+		// Cascade frees the two alive occupants; dead1 was already gone.
+		reg.AddObserver([&reg, building](InvalidReason r, EntityObject* p)
+		{
+				if (r == InvalidReason::Deleted && p == building)
+					FreeGarrisonOnDestroy(reg, p);
+		});
+		reg.Destroy(building);
+
+		CHECK(alive1->IsAlive() && alive1->IsActive());
+		CHECK(alive2->IsAlive() && alive2->IsActive());
+		CHECK(reg.Get<GarrisonedComponent>(alive1) == nullptr);
+		CHECK(reg.Get<GarrisonedComponent>(alive2) == nullptr);
+		CHECK(!dead1->IsAlive());                  // untouched — already dead
+		reg.EndFrame();
+	}
+
+	static void TestGarrisonDeadOccupantSlotReuse()
+	{
+		EntityRegistry reg(2);  // tiny pool: forces slot reuse
+		RegisterTestComponents(reg);
+		RegisterScriptingPods(reg);
+		RegisterGarrisonComponents(reg);
+
+		EntityObject* building = reg.Create(AbstractIndex::Building);
+		auto* g = reg.Add<GarrisonComponent>(building);
+		g->MaxSlots = 1;
+
+		EntityObject* first = reg.Create(AbstractIndex::Infantry);
+		reg.Add<Health>(first, Health { 100 });
+		EnterGarrison(reg, building, first);
+
+		const EntityID staleId = first->ID();
+		reg.Destroy(first);
+		reg.EndFrame();                             // releases first's slot
+
+		// New infantry takes first's slot but has generation+1.
+		EntityObject* second = reg.Create(AbstractIndex::Infantry);
+		CHECK(second != nullptr);
+		if (!second) return;
+		reg.Add<Health>(second, Health { 100 });
+
+		CHECK(second->ID().Index() == staleId.Index());       // same slot
+		CHECK(second->ID().Generation() != staleId.Generation());
+
+		// Building still holds the stale EntityID.
+		CHECK(g->Occupants.size() == 1);
+		CHECK(reg.Resolve(g->Occupants[0]) == nullptr);       // dead → nullptr, no aliasing
+		CHECK(reg.Resolve(g->Occupants[0]) != second);        // does NOT resolve to the new one
+
+		PruneDeadGarrisonOccupants(reg);
+		CHECK(g->Occupants.empty());                          // stale gone
+
+		CHECK(EnterGarrison(reg, building, second));          // now allowed
+		CHECK(g->Occupants.size() == 1);
+		CHECK(reg.Resolve(g->Occupants[0]) == second);
+	}
+
+	static void TestGarrisonSaveLoadWithStaleOccupants()
+	{
+		EntityRegistry live(64);
+		RegisterTestComponents(live);
+		RegisterTargetingPods(live);
+		RegisterGarrisonComponents(live);
+
+		EntityObject* building = live.Create(AbstractIndex::Building);
+		auto* g = live.Add<GarrisonComponent>(building);
+		g->MaxSlots = 3;
+
+		EntityObject* alive1 = live.Create(AbstractIndex::Infantry);
+		live.Add<Health>(alive1, Health { 100 });
+		EntityObject* dead1 = live.Create(AbstractIndex::Infantry);
+		live.Add<Health>(dead1, Health { 100 });
+		EntityObject* alive2 = live.Create(AbstractIndex::Infantry);
+		live.Add<Health>(alive2, Health { 100 });
+
+		EnterGarrison(live, building, alive1);
+		EnterGarrison(live, building, dead1);
+		EnterGarrison(live, building, alive2);
+
+		live.Destroy(dead1);
+		live.EndFrame();                            // dead1 released; list not yet pruned
+
+		CHECK(g->Occupants.size() == 3);            // alive1, dead1, alive2
+
+		const auto blob = live.Save();
+		CHECK(!blob.empty());
+
+		EntityRegistry loaded(64);
+		RegisterTestComponents(loaded);
+		RegisterTargetingPods(loaded);
+		RegisterGarrisonComponents(loaded);
+		CHECK(loaded.Load(blob));
+
+		auto* lb = loaded.Resolve(building->ID());
+		CHECK(lb != nullptr);
+		if (!lb) return;
+		const auto* lg = loaded.Get<GarrisonComponent>(lb);
+		CHECK(lg != nullptr);
+		CHECK(lg && lg->Occupants.size() == 3);     // exact round-trip, stale ID preserved
+		CHECK(lg && loaded.Resolve(lg->Occupants[1]) == nullptr);  // stale resolves to null
+
+		// Prune on the loaded side reclaims the dead slot.
+		PruneDeadGarrisonOccupants(loaded);
+		CHECK(loaded.Get<GarrisonComponent>(lb)->Occupants.size() == 2);
+
+		CHECK(live.StateHash() != loaded.StateHash());  // because live hasn't pruned
+		PruneDeadGarrisonOccupants(live);
+		CHECK(live.StateHash() == loaded.StateHash());
+	}
+
+	static void TestGarrisonIsolationBetweenBuildings()
+	{
+		EntityRegistry reg(64);
+		RegisterTestComponents(reg);
+		RegisterTargetingPods(reg);
+		RegisterGarrisonComponents(reg);
+
+		auto spawnBuilding = [&]()
+			{
+				EntityObject* b = reg.Create(AbstractIndex::Building);
+				reg.Add<Health>(b, Health { 1000 });
+				auto* g = reg.Add<GarrisonComponent>(b);
+				g->MaxSlots = 2;
+				return b;
+			};
+
+		EntityObject* bA = spawnBuilding();
+		EntityObject* bB = spawnBuilding();
+
+		EntityObject* iA = reg.Create(AbstractIndex::Infantry);
+		reg.Add<Health>(iA, Health { 100 });
+		EntityObject* iB = reg.Create(AbstractIndex::Infantry);
+		reg.Add<Health>(iB, Health { 100 });
+
+		EnterGarrison(reg, bA, iA);
+		EnterGarrison(reg, bB, iB);
+
+		reg.AddObserver([&reg](InvalidReason r, EntityObject* p)
+		{
+				if (r == InvalidReason::Deleted && reg.Get<GarrisonComponent>(p))
+					FreeGarrisonOnDestroy(reg, p);
+		});
+
+		reg.Destroy(bA);
+
+		CHECK(iA->IsActive() && reg.Get<GarrisonedComponent>(iA) == nullptr);
+		CHECK(!iB->IsActive());                     // B's garrison untouched
+		CHECK(reg.Get<GarrisonedComponent>(iB) != nullptr);
+		CHECK(reg.Get<GarrisonedComponent>(iB)->ContainerId == bB->ID());
+		reg.EndFrame();
+	}
+
+	static void TestGarrisonOccupantStateVisible()
+	{
+		EntityRegistry reg(64);
+		RegisterTestComponents(reg);
+		RegisterTargetingPods(reg);
+		RegisterGarrisonComponents(reg);
+
+		EntityObject* building = reg.Create(AbstractIndex::Building);
+		auto* g = reg.Add<GarrisonComponent>(building);
+
+		EntityObject* unit = reg.Create(AbstractIndex::Infantry);
+		auto* hp = reg.Add<Health>(unit, Health { 100 });
+		EnterGarrison(reg, building, unit);
+
+		CHECK(!unit->IsActive());
+		CHECK(reg.Get<Health>(unit) != nullptr);    // still queryable
+		CHECK(reg.Get<Health>(unit)->Hp == 100);
+
+		// Damage applies while garrisoned (script, sniper, whatever)
+		hp->Hp = 40;
+		CHECK(reg.Get<Health>(unit)->Hp == 40);
+
+		// Destroyed mid-garrison: normal prune handles it
+		reg.Destroy(unit);
+		PruneDeadGarrisonOccupants(reg);
+		CHECK(g->Occupants.empty());
+		reg.EndFrame();
+	}
+
+
+	// ═════════════════════════════════════════════
+// Damage propagation into garrisons
+//
+// Combat / weapons call ApplyDamage() with a DamageKind. The garrison
+// component is a passive container; this function is where the
+// pierce / clear / AoE rules live. Add new DamageKinds here, never
+// inside GarrisonComponent itself.
+//
+// Ordering invariant: occupants are always processed BEFORE the
+// building's own Destroy(). That way, if a large AoE kills both,
+// the cascade sees an empty Occupants list and does nothing.
+// See "Ordering invariant" below.
+// ═════════════════════════════════════════════
+	enum class DamageKind : uint8_t
+	{
+		Normal,             // building only; occupants protected (default)
+		GarrisonPiercing,   // building + one occupant (sniper)
+		GarrisonClearing,   // all occupants, building usually survives (C4, flash)
+		AoE                 // building + all occupants, full amount each
+	};
+
+	struct DamageEvent
+	{
+		int32_t     BuildingAmount = 0;
+		int32_t     OccupantAmount = 0;
+		DamageKind  Kind = DamageKind::Normal;
+	};
+
+	static int32_t ApplyDamage(EntityRegistry& reg, EntityObject* target, const DamageEvent& dmg)
+	{
+		if (!target || !target->IsAlive()) return 0;
+		auto* hp = reg.Get<Health>(target);
+		if (!hp) return 0;
+
+		// 1. Base damage to the target itself
+		const int32_t applied = std::min(hp->Hp, dmg.BuildingAmount);
+		hp->Hp -= applied;
+
+		// 2. Garrison propagation (before building death)
+		auto* g = reg.Get<GarrisonComponent>(target);
+		if (g && !g->Occupants.empty() && dmg.Kind != DamageKind::Normal)
+		{
+			const std::vector<EntityID> snapshot = g->Occupants;
+
+			switch (dmg.Kind)
+			{
+			case DamageKind::GarrisonPiercing:
+				for (const EntityID id : snapshot)
+				{
+					EntityObject* occ = reg.Resolve(id);
+					if (!occ) continue;
+					auto* ohp = reg.Get<Health>(occ);
+					if (!ohp) continue;
+					ohp->Hp -= dmg.OccupantAmount;
+					if (ohp->Hp <= 0) reg.Destroy(occ);
+					break;
+				}
+				break;
+
+			case DamageKind::GarrisonClearing:
+			case DamageKind::AoE:
+				for (const EntityID id : snapshot)
+				{
+					EntityObject* occ = reg.Resolve(id);
+					if (!occ) continue;
+					auto* ohp = reg.Get<Health>(occ);
+					if (!ohp) continue;
+					ohp->Hp -= dmg.OccupantAmount;
+					if (ohp->Hp <= 0) reg.Destroy(occ);
+				}
+				break;
+
+			default:
+				break;
+			}
+		}
+
+		// 3. Building's death, AFTER occupants
+		if (hp->Hp <= 0) reg.Destroy(target);
+		return applied;
+	}
+
+	static void TestGarrisonedUnitNotTargetable()
+	{
+		EntityRegistry reg(64);
+		RegisterTestComponents(reg);
+		RegisterTargetingPods(reg);
+		RegisterGarrisonComponents(reg);
+
+		// Building at (500, 0) with a garrison
+		EntityObject* building = reg.Create(AbstractIndex::Building);
+		reg.Add<Health>(building, Health { 1000 });
+		reg.Add<Position>(building, Position { 500, 0 });
+		reg.Add<GarrisonComponent>(building);
+		{
+			auto* tc = reg.Add<TargetableComponent>(building);
+			tc->Flag = TargetableFlag::Building;
+			tc->Owner = building->ID();
+		}
+		reg.Add<CloakComponent>(building, CloakComponent { false });
+
+		// Occupant at (500, 0) — inside the building footprint
+		EntityObject* occ = reg.Create(AbstractIndex::Infantry);
+		reg.Add<Health>(occ, Health { 100 });
+		reg.Add<Position>(occ, Position { 500, 0 });
+		{
+			auto* tc = reg.Add<TargetableComponent>(occ);
+			tc->Flag = TargetableFlag::Unit;
+			tc->Owner = occ->ID();
+		}
+		reg.Add<CloakComponent>(occ, CloakComponent { false });
+		CHECK(EnterGarrison(reg, building, occ));
+
+		// Enemy firer at (0, 0) with weapon flag that matches BOTH building and infantry
+		EntityObject* firer = reg.Create(AbstractIndex::Unit);
+		reg.Add<Health>(firer, Health { 100 });
+		reg.Add<Position>(firer, Position { 0, 0 });
+		auto* ft = reg.Add<TargetingComponent>(firer);
+		ft->LastTargetableFlag = TargetableFlag::Unit | TargetableFlag::Building;
+		ft->Radius = 5000;
+
+		SpatialGrid grid(RA2WorldExtent, RA2WorldExtent, 1024);
+		TargetingPassGrid(reg, grid);
+
+		// Firer targeted the BUILDING (only targetable option), not the garrisoned occupant
+		CHECK(ft->Target.IsValid());
+		CHECK(reg.Resolve(ft->Target.Get()) == building);
+		CHECK(reg.Resolve(ft->Target.Get()) != occ);
+
+		// Grid contains exactly one entity (the building), not the occupant
+		int gridCount = 0;
+		grid.Query(500, 0, 10, [&](EntityID) { ++gridCount; });
+		CHECK(gridCount == 1);
+	}
+
+	static void TestSniperKillsGarrisonedOccupant()
+	{
+		EntityRegistry reg(64);
+		RegisterTestComponents(reg);
+		RegisterTargetingPods(reg);
+		RegisterGarrisonComponents(reg);
+
+		EntityObject* building = reg.Create(AbstractIndex::Building);
+		reg.Add<Health>(building, Health { 1000 });
+		auto* g = reg.Add<GarrisonComponent>(building);
+		g->MaxSlots = 5;
+
+		std::vector<EntityObject*> infantry;
+		for (int i = 0; i < 3; ++i)
+		{
+			EntityObject* p = reg.Create(AbstractIndex::Infantry);
+			reg.Add<Health>(p, Health { 50 });   // low HP → one sniper shot kills
+			CHECK(EnterGarrison(reg, building, p));
+			infantry.push_back(p);
+		}
+		CHECK(g->Occupants.size() == 3);
+
+		// Sniper shot: 100 damage, GarrisonPiercing
+		ApplyDamage(reg, building, { 100, 100, DamageKind::GarrisonPiercing });
+
+		// Building took damage but survived
+		CHECK(reg.Get<Health>(building)->Hp == 900);
+		CHECK(building->IsAlive());
+
+		// Exactly ONE occupant died
+		int deadCount = 0;
+		for (EntityObject* p : infantry) if (!p->IsAlive()) ++deadCount;
+		CHECK(deadCount == 1);
+
+		// Second sniper shot: kills another occupant
+		ApplyDamage(reg, building, { 100, 100, DamageKind::GarrisonPiercing });
+		deadCount = 0;
+		for (EntityObject* p : infantry) if (!p->IsAlive()) ++deadCount;
+		CHECK(deadCount == 2);
+
+		// Third shot: last occupant dies
+		ApplyDamage(reg, building, { 100, 100, DamageKind::GarrisonPiercing });
+		deadCount = 0;
+		for (EntityObject* p : infantry) if (!p->IsAlive()) ++deadCount;
+		CHECK(deadCount == 3);
+
+		// Building still alive, garrison emptied after prune
+		CHECK(building->IsAlive());
+		CHECK(g->Occupants.size() == 3);         // not yet pruned
+		PruneDeadGarrisonOccupants(reg);
+		CHECK(g->Occupants.empty());
+
+		// Building can be refilled
+		EntityObject* newOcc = reg.Create(AbstractIndex::Infantry);
+		reg.Add<Health>(newOcc, Health { 50 });
+		CHECK(EnterGarrison(reg, building, newOcc));
+		CHECK(g->Occupants.size() == 1);
+
+		reg.EndFrame();
+	}
+
+	static void TestC4ClearsGarrison()
+	{
+		EntityRegistry reg(64);
+		RegisterTestComponents(reg);
+		RegisterTargetingPods(reg);
+		RegisterGarrisonComponents(reg);
+
+		EntityObject* building = reg.Create(AbstractIndex::Building);
+		reg.Add<Health>(building, Health { 1000 });
+		auto* g = reg.Add<GarrisonComponent>(building);
+		g->MaxSlots = 5;
+
+		for (int i = 0; i < 5; ++i)
+		{
+			EntityObject* p = reg.Create(AbstractIndex::Infantry);
+			reg.Add<Health>(p, Health { 200 });
+			CHECK(EnterGarrison(reg, building, p));
+		}
+		CHECK(g->Occupants.size() == 5);
+
+		// C4: 250 damage, GarrisonClearing. Occupants (200 HP) die; building untouched.
+		ApplyDamage(reg, building, { 0, 250, DamageKind::GarrisonClearing });
+
+		// All occupants dead
+		for (EntityObject* p : reg.Objects(AbstractIndex::Infantry))
+			CHECK(!p->IsAlive());
+
+		// Building alive, garrison empty after prune
+		CHECK(building->IsAlive());
+		PruneDeadGarrisonOccupants(reg);
+		CHECK(g->Occupants.empty());
+		CHECK(reg.Count(AbstractIndex::Infantry) == 0);
+
+		reg.EndFrame();
+	}
+
+	static void TestAoEKillsBuildingAndOccupants()
+	{
+		EntityRegistry reg(64);
+		RegisterTestComponents(reg);
+		RegisterTargetingPods(reg);
+		RegisterGarrisonComponents(reg);
+
+		EntityObject* building = reg.Create(AbstractIndex::Building);
+		reg.Add<Health>(building, Health { 100 });   // low HP
+		auto* g = reg.Add<GarrisonComponent>(building);
+		g->MaxSlots = 5;
+
+		std::vector<EntityObject*> infantry;
+		for (int i = 0; i < 3; ++i)
+		{
+			EntityObject* p = reg.Create(AbstractIndex::Infantry);
+			reg.Add<Health>(p, Health { 50 });
+			EnterGarrison(reg, building, p);
+			infantry.push_back(p);
+		}
+		reg.AddObserver([&reg](InvalidReason r, EntityObject* p) {
+			if (r == InvalidReason::Deleted && reg.Get<GarrisonComponent>(p))
+				FreeGarrisonOnDestroy(reg, p);
+		});
+
+		// Building takes 200, occupants take 100 each. All die.
+		ApplyDamage(reg, building, { 200, 100, DamageKind::AoE });
+
+		CHECK(!building->IsAlive());
+		for (EntityObject* p : infantry) CHECK(!p->IsAlive());
+
+		// Prune should be a no-op: cascade already handled it
+		CHECK(g->Occupants.empty());
+
+		// No crashes, no double-free. EndFrame flushes cleanly.
+		reg.EndFrame();
+		CHECK(reg.Count(AbstractIndex::Building) == 0);
+		CHECK(reg.Count(AbstractIndex::Infantry) == 0);
+	}
+
+	static void TestOccupantAndBuildingDieSameFrame()
+	{
+		for (int order = 0; order < 2; ++order)
+		{
+			EntityRegistry reg(64);
+			RegisterTestComponents(reg);
+			RegisterTargetingPods(reg);
+			RegisterGarrisonComponents(reg);
+
+			EntityObject* building = reg.Create(AbstractIndex::Building);
+			reg.Add<Health>(building, Health { 100 });
+			reg.Add<GarrisonComponent>(building);
+
+			EntityObject* occ = reg.Create(AbstractIndex::Infantry);
+			reg.Add<Health>(occ, Health { 100 });
+			EnterGarrison(reg, building, occ);
+
+			reg.AddObserver([&reg](InvalidReason r, EntityObject* p)
+			{
+					if (r == InvalidReason::Deleted && reg.Get<GarrisonComponent>(p))
+						FreeGarrisonOnDestroy(reg, p);
+			});
+
+			if (order == 0)  // occupant first
+			{
+				reg.Destroy(occ);
+				reg.Destroy(building);
+			}
+			else              // building first
+			{
+				reg.Destroy(building);
+				reg.Destroy(occ);      // already freed by cascade → Destroy is no-op
+			}
+
+			CHECK(!occ->IsAlive());
+			CHECK(!building->IsAlive());
+			reg.EndFrame();
+			CHECK(reg.Count(AbstractIndex::Building) == 0);
+			CHECK(reg.Count(AbstractIndex::Infantry) == 0);
+		}
+	}
+
+	static void TestSaveLoadAfterPartialGarrisonKill()
+	{
+		EntityRegistry live(64);
+		RegisterTestComponents(live);
+		RegisterTargetingPods(live);
+		RegisterGarrisonComponents(live);
+
+		EntityObject* building = live.Create(AbstractIndex::Building);
+		live.Add<Health>(building, Health { 1000 });
+		auto* g = live.Add<GarrisonComponent>(building);
+		g->MaxSlots = 5;
+
+		std::vector<EntityObject*> infantry;
+		for (int i = 0; i < 5; ++i)
+		{
+			EntityObject* p = live.Create(AbstractIndex::Infantry);
+			live.Add<Health>(p, Health { 50 });
+			EnterGarrison(live, building, p);
+			infantry.push_back(p);
+		}
+		CHECK(g->Occupants.size() == 5);
+
+		// Kill 2 occupants via sniper
+		ApplyDamage(live, building, { 100, 100, DamageKind::GarrisonPiercing });
+		ApplyDamage(live, building, { 100, 100, DamageKind::GarrisonPiercing });
+
+		// Prune: reclaim the dead slots
+		PruneDeadGarrisonOccupants(live);
+		CHECK(g->Occupants.size() == 3);
+		CHECK(live.Get<Health>(building)->Hp == 800);
+
+		live.EndFrame();
+		const auto blob = live.Save();
+		CHECK(!blob.empty());
+
+		EntityRegistry loaded(64);
+		RegisterTestComponents(loaded);
+		RegisterTargetingPods(loaded);
+		RegisterGarrisonComponents(loaded);
+		CHECK(loaded.Load(blob));
+
+		auto* lb = loaded.Resolve(building->ID());
+		CHECK(lb != nullptr);
+		if (!lb) return;
+
+		const auto* lg = loaded.Get<GarrisonComponent>(lb);
+		CHECK(lg && lg->Occupants.size() == 3);            // exactly 3 alive round-tripped
+		CHECK(loaded.Get<Health>(lb)->Hp == 800);
+
+		// 3 remaining occupants survive the round-trip
+		for (EntityObject* p : infantry)
+		{
+			EntityObject* lp = loaded.Resolve(p->ID());
+			if (p->IsAlive())
+			{
+				CHECK(lp != nullptr && lp->IsAlive());
+				CHECK(lp && loaded.Get<GarrisonedComponent>(lp) != nullptr);
+			}
+			else
+			{
+				CHECK(lp == nullptr);
+			}
+		}
+
+		CHECK(live.StateHash() == loaded.StateHash());
+
+		// Building can be refilled on loaded side
+		EntityObject* newOcc = loaded.Create(AbstractIndex::Infantry);
+		loaded.Add<Health>(newOcc, Health { 50 });
+		CHECK(EnterGarrison(loaded, lb, newOcc));
+		CHECK(loaded.Get<GarrisonComponent>(lb)->Occupants.size() == 4);
+	}
+
+	//=═════════════════════════════════════════════
+	//Factory
 	struct FactoryComponent
 	{
+		bool Producing = false;
 		AbstractIndex Produces = AbstractIndex::Unit;
 		int32_t Progress = 0;
 		int32_t BuildTime = 100;      // frames
-		bool Producing = false;
+
+		void Save(ByteWriter& w) const
+		{
+			w.Write<bool>(Producing);
+			w.WriteEnum(Produces);
+			w.Write<int32_t>(Progress);
+			w.Write<int32_t>(BuildTime);
+		}
+
+		bool Load(ByteReader& r)
+		{
+			Producing = r.Read<bool>();
+			Produces = r.ReadEnum<AbstractIndex>();
+			Progress = r.Read<int32_t>();
+			BuildTime = r.Read<int32_t>();
+			return r.Ok;
+		}
 	};
 
 	// Runs inside the factory phase (RunTypes Live or Snapshot)
@@ -7410,77 +8299,70 @@ struct ScratchTest
 		reg.Add<CloakComponent>(out, CloakComponent { false });
 	}
 
+	static EntityObject* SpawnFactory(EntityRegistry& reg)
+	{
+		EntityObject* factory = reg.Create(AbstractIndex::Building);
+		reg.Add<Health>(factory, Health { 500 });
+		reg.Add<Position>(factory, Position { 1000, 1000 });
+		auto* f = reg.Add<FactoryComponent>(factory);
+		f->Produces = AbstractIndex::Unit;
+		f->BuildTime = 100;
+		f->Producing = true;
+		return factory;
+	}
+
+	static void RegisterFactoryComponents(EntityRegistry& reg)
+	{
+		RegisterTestComponents(reg);
+		RegisterTargetingPods(reg);
+		EntityRegistry::RegisterAuto<FactoryComponent>(reg, 13);
+		reg.SetLogic(AbstractIndex::Building, FactoryLogic);
+	}
+
 	static void TestProductionQueueMidSave()
 	{
-		auto buildRegistry = [](EntityRegistry& reg)
-			{
-				RegisterTestComponents(reg);
-				RegisterTargetingPods(reg);
-
-				EntityObject* factory = reg.Create(AbstractIndex::Building);
-				reg.Add<Health>(factory, Health { 500 });
-				reg.Add<Position>(factory, Position { 1000, 1000 });
-				auto* f = reg.Add<FactoryComponent>(factory);
-				f->Produces = AbstractIndex::Unit;
-				f->BuildTime = 100;
-				f->Producing = true;
-				f->Progress = 0;
-
-				reg.SetLogic(AbstractIndex::Building, FactoryLogic);
-				return factory;
-			};
-
 		EntityRegistry live(512);
-		EntityObject* liveFactory = buildRegistry(live);
+		RegisterFactoryComponents(live);
+		EntityObject* liveFactory = SpawnFactory(live);
 
-		// 30 frames of production
-		for (int i = 0; i < 30; ++i) live.RunFrame();
-		CHECK(live.Get<FactoryComponent>(liveFactory)->Progress == 30);
+		for (int i = 0; i < 30; ++i)
+			live.RunFrame();
+
+		const auto* pLive = live.Get<FactoryComponent>(liveFactory);
+		CHECK(pLive && pLive->Progress == 30);
 		CHECK(live.Count(AbstractIndex::Unit) == 0);
 
-		// Save mid-production
 		const std::vector<uint8_t> blob = live.Save();
 		CHECK(!blob.empty());
+		if (blob.empty())
+			return;
 
-		EntityRegistry loaded(512);
-		// The buildRegistry helper re-created a factory in `loaded`; we must
-		// overwrite it with the saved state by Load(). But Load() rebuilds pools
-		// from the blob, so the entity that buildRegistry created is gone. Run
-		// Load() and re-resolve.
-
-		// Actually: Load() is destructive. buildRegistry's factory is discarded.
-		// Re-register logic on the loaded registry only.
 		EntityRegistry resumed(512);
-		RegisterTestComponents(resumed);
-		RegisterTargetingPods(resumed);
-		resumed.SetLogic(AbstractIndex::Building, FactoryLogic);
-
+		RegisterFactoryComponents(resumed);
 		CHECK(resumed.Load(blob));
 
-		EntityObject* rFactory = resumed.Resolve(liveFactory->ID());
-		CHECK(rFactory != nullptr);
-		if (!rFactory) return;
-		CHECK(resumed.Get<FactoryComponent>(rFactory)->Progress == 30);
-		CHECK(resumed.Count(AbstractIndex::Unit) == 0);
+		const auto* pResumed = resumed.Get<FactoryComponent>(resumed.Resolve(liveFactory->ID()));
+		CHECK(pResumed && pResumed->Progress == 30);
+		if (!pResumed)
+			return;                                   // fail, don't crash
 
-		// Continue both: expect identical spawn timing
-		int liveSpawnFrame = -1, loadedSpawnFrame = -1;
+		int liveSpawn = -1, resumedSpawn = -1;
 		for (int f = 0; f < 200; ++f)
 		{
 			live.RunFrame();
 			resumed.RunFrame();
 
-			if (liveSpawnFrame < 0 && live.Count(AbstractIndex::Unit) == 1) liveSpawnFrame = f;
-			if (loadedSpawnFrame < 0 && resumed.Count(AbstractIndex::Unit) == 1) loadedSpawnFrame = f;
+			if (liveSpawn < 0 && live.Count(AbstractIndex::Unit) == 1) liveSpawn = f;
+			if (resumedSpawn < 0 && resumed.Count(AbstractIndex::Unit) == 1) resumedSpawn = f;
 
 			CHECK(live.FrameCRC() == resumed.FrameCRC());
-			if (live.FrameCRC() != resumed.FrameCRC()) return;
+			if (live.FrameCRC() != resumed.FrameCRC())
+				return;
 		}
 
-		// Frame 0..99 is build; progress at save = 30, so it completes at 69 more
-		// frames (f=69). Asserting exact frame catches any off-by-one.
-		CHECK(liveSpawnFrame == 69);
-		CHECK(loadedSpawnFrame == 69);
+		// 30 done, 70 to go: completes on the 70th frame (f = 69). Exact frame catches off-by-one.
+		CHECK(liveSpawn == 69);
+		CHECK(resumedSpawn == 69);
 		CHECK(live.Count(AbstractIndex::Unit) == 1);
 		CHECK(resumed.Count(AbstractIndex::Unit) == 1);
 	}
@@ -7489,12 +8371,72 @@ struct ScratchTest
 	struct ControllerComponent { EntityID Current { }; EntityID Original { }; };
 
 	// Targeting checks team match, not just flag
-	static NOINLINE bool IsValidTargetByTeam(EntityRegistry& reg, EntityObject* firer, EntityObject* target)
+	static NOINLINE bool IsValidTargetByTeam(EntityRegistry& reg, EntityObject* firer, EntityObject* target, TargetMode mode = TargetMode::Auto)
 	{
-		if (!IsValidTarget(reg, firer, target)) return false;
+		if (!IsValidTarget(reg, firer, target, mode)) return false;
 		const auto* ft = reg.Get<TeamComponent>(firer);
 		const auto* tt = reg.Get<TeamComponent>(target);
 		return ft && tt && ft->Team != tt->Team;
+	}
+
+	// Grid fill: every entity with BOTH Targetable and Position.
+	// The ECS view does the candidate filter (component present, not dead, not
+	// inactive); only "present but inert" is filtered by hand.
+	static void FillTargetGrid(EntityRegistry& reg, SpatialGrid& grid)
+	{
+		reg.ForEachOrdered<TargetableComponent, Position>(
+			[&](EntityObject& self, TargetableComponent& tc, Position& pos)
+			{
+				if (tc.Flag == TargetableFlag::None) return;   // present but inert
+				grid.Insert(pos.X, pos.Y, self.ID());
+			});
+	}
+
+	// Firer pass: every entity with BOTH Targeting and Position.
+	// isValid(reg, firer, target, mode) is the eligibility rule (health, cloak,
+	// layer, policy, range, team...) and runs only on real candidates.
+	template<typename Valid>
+	static void AcquireTargets(EntityRegistry& reg, const SpatialGrid& grid, TargetMode mode, Valid&& isValid)
+	{
+		reg.ForEachOrdered<TargetingComponent, Position>(
+			[&](EntityObject& firer, TargetingComponent& ft, Position& fp)
+			{
+				// Keep current target if it is still valid this tick
+				if (ft.Target.IsValid())
+				{
+					EntityObject* cur = reg.Resolve(ft.Target.Get());
+					if (isValid(reg, &firer, cur, mode))
+						return;
+					ft.Target.Reset();
+				}
+
+				EntityObject* best = nullptr;
+				int64_t bestD2 = std::numeric_limits<int64_t>::max();
+				const EntityID firerID = firer.ID();
+
+				grid.Query(fp.X, fp.Y, ft.Radius, [&](EntityID id)
+				{
+					if (id == firerID) return;
+					EntityObject* t = reg.Resolve(id);
+					if (!isValid(reg, &firer, t, mode)) return;
+					const auto* tp = reg.Get<Position>(t);
+					const int64_t dx = int64_t(tp->X) - fp.X;
+					const int64_t dy = int64_t(tp->Y) - fp.Y;
+					const int64_t d2 = dx * dx + dy * dy;
+					if (d2 < bestD2) { bestD2 = d2; best = t; }
+				});
+
+				if (best)
+					ft.Target.Assign(best->ID(), reg);
+			});
+	}
+
+	template<typename Valid>
+	static void TargetingPass(EntityRegistry& reg, SpatialGrid& grid, TargetMode mode, Valid&& isValid)
+	{
+		grid.Clear();
+		FillTargetGrid(reg, grid);
+		AcquireTargets(reg, grid, mode, isValid);
 	}
 
 	static void TestMindControlRetargetsWithoutClearingRef()
@@ -7524,56 +8466,44 @@ struct ScratchTest
 		reg.Add<CloakComponent>(target, CloakComponent { false });
 		reg.Add<ControllerComponent>(target, ControllerComponent { target->ID(), target->ID() });
 
-		// Firer initially picks target (different team is OK: "enemy")
 		SpatialGrid grid(RA2WorldExtent, RA2WorldExtent, 1024);
-		ft->Target.Assign(target->ID(), reg);
 
-		// An external ref holds the target too
+		// Firer picks the enemy through the team-aware pass
+		TargetingPass(reg, grid, TargetMode::Auto, IsValidTargetByTeam);
+		CHECK(ft->Target.IsValid());
+		CHECK(reg.Resolve(ft->Target.Get()) == target);
+
+		// Two more refs on the same target: an observer and a camera
 		EntityRef<EntityID> observerRef;
 		observerRef.Assign(target->ID(), reg);
 
-		// A "camera" ref, conceptually different from the target ref
-		struct CameraHolder { EntityRef<EntityID> Focus; };
-		auto* cam = reg.Add<CameraHolder>(firer);
-		cam->Focus.Assign(target->ID(), reg);
+		auto* cam = reg.Add<CameraComponent>(firer);
+		cam->Follow.Assign(target->ID(), reg);
 
-		// Apply mind control: change team, keep entity alive
-		reg.Get<TeamComponent>(target)->Team = 0;   // now same team as firer
+		// Mind control: same team as the firer now
+		reg.Get<TeamComponent>(target)->Team = 0;
 
-		// Both refs are STILL VALID — mind control is a state change, not a destroy
-		CHECK(ft->Target.IsValid());
-		CHECK(observerRef.IsValid());
-		CHECK(cam->Focus.IsValid());
-		CHECK(reg.Resolve(ft->Target.Get()) == target);
-
-		// But IsValidTargetByTeam rejects it (team match fails)
+		// State change, not destruction: every ref survives
+		CHECK(ft->Target.IsValid() && observerRef.IsValid() && cam->Follow.IsValid());
 		CHECK(!IsValidTargetByTeam(reg, firer, target));
 
-		// Next targeting pass: firer drops the target (no other enemies)
-		TargetingPassGrid(reg, grid);
-		// NOTE: TargetingPassGrid uses IsValidTarget, not IsValidTargetByTeam.
-		// In the real game this would call the team-aware variant. Here we
-		// simulate by manually clearing when team matches.
-		if (ft->Target.IsValid() && !IsValidTargetByTeam(reg, firer, target))
-			ft->Target.Reset();
-
+		// The team-aware pass drops the target, but only the firer's ref
+		TargetingPass(reg, grid, TargetMode::Auto, IsValidTargetByTeam);
 		CHECK(!ft->Target.IsValid());
-		CHECK(observerRef.IsValid());   // camera still watching — target exists
-		CHECK(cam->Focus.IsValid());
+		CHECK(observerRef.IsValid() && cam->Follow.IsValid());
 
-		// Revert mind control: target back on Team 1
+		// Revert mind control: target back on Team 1, firer re-acquires
 		reg.Get<TeamComponent>(target)->Team = 1;
-		TargetingPassGrid(reg, grid);
+		TargetingPass(reg, grid, TargetMode::Auto, IsValidTargetByTeam);
 		CHECK(ft->Target.IsValid());
 		CHECK(reg.Resolve(ft->Target.Get()) == target);
 
-		// Now destroy the target: ALL refs clear
+		// Destruction clears all three
 		reg.Destroy(target);
-		CHECK(!ft->Target.IsValid());
-		CHECK(!observerRef.IsValid());
-		CHECK(!cam->Focus.IsValid());
+		CHECK(!ft->Target.IsValid() && !observerRef.IsValid() && !cam->Follow.IsValid());
 		reg.EndFrame();
 	}
+
 
 	struct ProductionItem
 	{
@@ -8143,20 +9073,36 @@ struct ScratchTest
 		enum class Type : uint8_t { Int, Float, Bool, EntityRef, Str };
 
 		Type     type = Type::Int;
-		int64_t  intVal = 0;       // Int, or Float bit-cast, or Bool (0/1)
+		int64_t  intVal = 0;      // Int, Float bit-cast, Bool (0/1)
 		uint64_t payload = 0;      // EntityID.Value, or Str (uint32_t in low half)
 
-		static ScriptParam FromInt(int64_t v) { ScriptParam p; p.type = Type::Int;  p.intVal = v; return p; }
-		static ScriptParam FromFloat(double v) { ScriptParam p; p.type = Type::Float; std::memcpy(&p.intVal, &v, sizeof(double)); return p; }
-		static ScriptParam FromBool(bool v) { ScriptParam p; p.type = Type::Bool; p.intVal = v ? 1 : 0; return p; }
-		static ScriptParam FromEntity(EntityID id) { ScriptParam p; p.type = Type::EntityRef; p.payload = id.Value; return p; }
-		static ScriptParam FromString(std::string_view s) { ScriptParam p; p.type = Type::Str; p.payload = ScriptStringPool::Intern(s); return p; }
+		static ScriptParam FromInt(int64_t v) { ScriptParam p { }; p.type = Type::Int;  p.intVal = v; return p; }
+		static ScriptParam FromFloat(double v) { ScriptParam p { }; p.type = Type::Float; std::memcpy(&p.intVal, &v, sizeof(double)); return p; }
+		static ScriptParam FromBool(bool v) { ScriptParam p { }; p.type = Type::Bool; p.intVal = v ? 1 : 0; return p; }
+		static ScriptParam FromEntity(EntityID id) { ScriptParam p { }; p.type = Type::EntityRef; p.payload = id.Value; return p; }
+		static ScriptParam FromString(std::string_view s) { ScriptParam p { }; p.type = Type::Str; p.payload = ScriptStringPool::Intern(s); return p; }
 
-		int64_t      AsInt()    const { return this->intVal; }
-		double       AsFloat()  const { double d = 0; std::memcpy(&d, &this->intVal, sizeof(double)); return d; }
-		bool         AsBool()   const { return this->intVal != 0; }
-		EntityID     AsEntity() const { return EntityID { this->payload }; }
+		int64_t          AsInt()    const { return this->intVal; }
+		double           AsFloat()  const { double d = 0; std::memcpy(&d, &this->intVal, sizeof(double)); return d; }
+		bool             AsBool()   const { return this->intVal != 0; }
+		EntityID         AsEntity() const { return EntityID { this->payload }; }
 		std::string_view AsString() const { return ScriptStringPool::Get(uint32_t(this->payload)); }
+
+		// Explicit fields only. No memcpy, no padding, deterministic.
+		void Save(ByteWriter& w) const
+		{
+			w.WriteEnum(this->type);
+			w.Write<int64_t>(this->intVal);
+			w.Write<uint64_t>(this->payload);
+		}
+
+		bool Load(ByteReader& r)
+		{
+			this->type = r.ReadEnum<Type>();
+			this->intVal = r.Read<int64_t>();
+			this->payload = r.Read<uint64_t>();
+			return r.Ok;
+		}
 	};
 
 	struct ScriptInvocation
@@ -8302,12 +9248,74 @@ struct ScratchTest
 	{
 		EventKind    Event = EventKind::None;
 		int32_t      EventThreshold = 0;
+		uint32_t     ActionScriptId = 0;
+		int32_t      ActionParamCount = 0;     // invariant: 0 <= count <= MaxScriptParams
+		bool         Fired = false;
+		std::array<ScriptParam, MaxScriptParams> ActionParams { };
 
-		uint32_t     ActionScriptId = 0;       // ScriptConfig.ArrayIdx
-		ScriptParam  ActionParams[MaxScriptParams] { };
-		int32_t      ActionParamCount = 0;
+		// ── Safe write: rejects OOB index, updates count if extending ──
+		bool SetActionParam(int32_t i, ScriptParam p)
+		{
+			if (i < 0 || i >= MaxScriptParams) return false;
+			this->ActionParams[size_t(i)] = p;
+			if (i >= this->ActionParamCount) this->ActionParamCount = i + 1;
+			return true;
+		}
 
-		bool         Fired = false;   // prevents re-fire; POD
+		// ── Safe read: nullptr for OOB or beyond current count ──
+		const ScriptParam* GetActionParam(int32_t i) const
+		{
+			if (i < 0 || i >= this->ActionParamCount || i >= MaxScriptParams)
+				return nullptr;
+			return &this->ActionParams[size_t(i)];
+		}
+
+		// ── Safe count set ──
+		bool SetActionParamCount(int32_t n)
+		{
+			if (n < 0 || n > MaxScriptParams) return false;
+			this->ActionParamCount = n;
+			return true;
+		}
+
+		// ── Serialization: assert on writer, reject on reader ──
+		void Save(ByteWriter& w) const
+		{
+			// Developer bug in debug builds: fires before the raw write.
+			// In release: no-op, the raw write still happens so peers see
+			// the divergence in the CRC immediately (see section 3).
+			assert(this->ActionParamCount >= 0 && this->ActionParamCount <= MaxScriptParams
+				   && "TriggerComponent::ActionParamCount out of bounds before Save");
+
+			w.WriteEnum(this->Event);
+			w.Write<int32_t>(this->EventThreshold);
+			w.Write<uint32_t>(this->ActionScriptId);
+			w.Write<int32_t>(this->ActionParamCount);
+			w.Write<uint8_t>(this->Fired ? 1u : 0u);
+			for (int32_t i = 0; i < MaxScriptParams; ++i)
+				this->ActionParams[size_t(i)].Save(w);
+		}
+
+		bool Load(ByteReader& r)
+		{
+			this->Event = r.ReadEnum<EventKind>();
+			this->EventThreshold = r.Read<int32_t>();
+			this->ActionScriptId = r.Read<uint32_t>();
+			this->ActionParamCount = r.Read<int32_t>();
+			this->Fired = r.Read<uint8_t>() != 0;
+
+			if (!r.Ok) return false;
+
+			// Gatekeeper: a corrupted blob, hostile save, or buggy writer
+			// is rejected here rather than silently installing garbage.
+			if (this->ActionParamCount < 0 || this->ActionParamCount > MaxScriptParams)
+				return false;
+
+			for (int32_t i = 0; i < MaxScriptParams; ++i)
+				if (!this->ActionParams[size_t(i)].Load(r)) return false;
+
+			return r.Ok;
+		}
 	};
 
 	struct BehaviorComponent
@@ -8330,7 +9338,7 @@ struct ScratchTest
 
 	static void RegisterScriptingComponents(EntityRegistry& reg)
 	{
-		reg.RegisterPod<TriggerComponent>(50);
+		EntityRegistry::RegisterAuto<TriggerComponent>(reg,50);
 		reg.RegisterPod<BehaviorComponent>(51);
 		reg.RegisterPod<AIScriptComponent>(52);
 	}
@@ -8369,7 +9377,7 @@ struct ScratchTest
 	{
 		ctx.Frame = reg.Frame();
 
-		reg.ForEachOrdered<TriggerComponent>([&](EntityObject& self, TriggerComponent& tc)
+		reg.ForEachOrderedAll<TriggerComponent>([&](EntityObject& self, TriggerComponent& tc)
 		{
 				if (tc.Fired || tc.Event == EventKind::None) return;
 
@@ -8420,7 +9428,7 @@ struct ScratchTest
 	{
 		ctx.Frame = reg.Frame();
 
-		reg.ForEachOrdered<BehaviorComponent>([&](EntityObject& self, BehaviorComponent& bc)
+		reg.ForEachOrderedAll<BehaviorComponent>([&](EntityObject& self, BehaviorComponent& bc)
 		{
 				ScriptType* st = ScriptType::Get(bc.BehaviorScriptId);
 				if (!st || !st->Runner) return;
@@ -8510,6 +9518,14 @@ struct ScratchTest
 			std::make_unique<SpawnUnitAction>());
 		ScriptType::Register("Ballistic", "Ballistic", ScriptKind::Behavior,
 			std::make_unique<BallisticBehavior>());
+
+		// ── NEW: garrison actions ──
+		ScriptType::Register("SpawnGarrison", "Spawn Garrison", ScriptKind::Action,
+			std::make_unique<SpawnGarrisonAction>());
+		ScriptType::Register("GarrisonKill", "Garrison Kill", ScriptKind::Action,
+			std::make_unique<GarrisonKillOccupantsAction>());
+		ScriptType::Register("GarrisonCheck", "Garrison Check", ScriptKind::Action,
+			std::make_unique<GarrisonCheckAction>());
 	}
 
 	// 1. Register / find / ArrayIdx, mirrors DummyType API
@@ -8692,9 +9708,9 @@ struct ScratchTest
 		for (int f = 0; f < 5; ++f) BehaviorSystem(reg, ctx);
 
 		// X += 100 * 5 = 500
-		// Y += sum_{k=0}^{4} (0 - k) = 0 - 0 - 1 - 2 - 3 = -6
+		 // Y += sum_{k=0}^{4} (0 - k) = 0 + (-1) + (-2) + (-3) + (-4) = -10
 		CHECK(pos->X == 500);
-		CHECK(pos->Y == -6);
+		CHECK(pos->Y == -10);
 		CHECK(bc->State == 5);
 
 		ScriptType::Clear();
@@ -8985,6 +10001,1852 @@ struct ScratchTest
 		(void)reg;
 		// scripts assumed already registered by caller
 	}
+
+	// ─── THE stat component: single source of truth ─────────────
+	enum class StatKind : uint8_t { Damage = 0, Armor = 1, Speed = 2, Count = 3 };
+
+	struct StatsComponent
+	{
+		// Base (persistent, set at spawn)
+		int32_t BaseDamage = 10;
+		int32_t BaseArmor = 0;
+		int32_t BaseSpeed = 100;
+
+		// Derived (rebuilt each frame by AuraResolveSystem)
+		int32_t DamageMod = 0;
+		int32_t ArmorMod = 0;
+		int32_t SpeedMod = 0;
+
+		int32_t Effective(StatKind kind) const
+		{
+			switch (kind)
+			{
+			case StatKind::Damage: return BaseDamage + DamageMod;
+			case StatKind::Armor:  return BaseArmor + ArmorMod;
+			case StatKind::Speed:  return BaseSpeed + SpeedMod;
+			}
+			return 0;
+		}
+	};
+
+	// ─── Aura: describes a stat modifier this object emits ──────
+	enum class StackPolicy : uint8_t { None = 0, Stack = 1, Capped = 2, Count = 3 };
+	enum class AuraTarget : uint8_t { Anyone = 0, Allies = 1, Enemies = 2, Count = 3 };
+
+	static constexpr size_t StatKindCount = static_cast<size_t>(StatKind::Count);
+
+	// ═════════════════════════════════════════════
+	// AuraSourceComponent — explicit field-by-field Save/Load
+	//
+	// In-memory layout has 9 bytes of padding (see comment). RegisterAuto
+	// routes this through RegisterCodec, so Save()/Load() are used instead
+	// of the memcpy path, and no padding ever reaches the blob or CRC.
+	// ═════════════════════════════════════════════
+	struct AuraSourceComponent
+	{
+		StatKind       Kind = StatKind::Damage;
+		int32_t        Magnitude = 0;                        // negative = debuff
+		StackPolicy    Policy = StackPolicy::Stack;
+		int32_t        Cap = 0;                        // used only if Policy == Capped
+		int32_t        Radius = 2048;
+		TargetableFlag ReceiverFlag = TargetableFlag::Unit;     // who gets the mod
+		AuraTarget     Target = AuraTarget::Anyone;       // team filter
+
+		// ── Explicit fields only. 19 bytes, no padding. ──
+		void Save(ByteWriter& w) const
+		{
+			w.WriteEnum(this->Kind);
+			w.Write<int32_t>(this->Magnitude);
+			w.WriteEnum(this->Policy);
+			w.Write<int32_t>(this->Cap);
+			w.Write<int32_t>(this->Radius);
+			w.WriteEnum(this->ReceiverFlag);
+			w.WriteEnum(this->Target);
+		}
+
+		bool Load(ByteReader& r)
+		{
+			this->Kind = r.ReadEnum<StatKind>();
+			this->Magnitude = r.Read<int32_t>();
+			this->Policy = r.ReadEnum<StackPolicy>();
+			this->Cap = r.Read<int32_t>();
+			this->Radius = r.Read<int32_t>();
+			this->ReceiverFlag = r.ReadEnum<TargetableFlag>();
+			this->Target = r.ReadEnum<AuraTarget>();
+
+			if (!r.Ok) return false;
+
+			// Boundary validation: reject corrupt blobs so nothing downstream
+			// ever sees an out-of-range enum (which would index out of bounds).
+			return this->IsValidConfig();
+		}
+
+		// Runtime check for in-memory state. Same criteria as Load's validator.
+		// Call after any external write (script, debugger, deserializer).
+		bool IsValidConfig() const
+		{
+			if (static_cast<uint8_t>(this->Kind) >= static_cast<uint8_t>(StatKind::Count))    return false;
+			if (static_cast<uint8_t>(this->Policy) >= static_cast<uint8_t>(StackPolicy::Count)) return false;
+			if (static_cast<uint8_t>(this->Target) >= static_cast<uint8_t>(AuraTarget::Count))  return false;
+			if (this->Radius < 0)                            return false;
+			if (this->Policy == StackPolicy::Capped && this->Cap < 0) return false;
+			return true;
+		}
+	};
+
+	// Layout reminder. If a field is added, this fails, prompting Save/Load
+	// and validator updates. Field *reorders* that keep total size unchanged
+	// are safe: Save/Load is explicit, so the format doesn't depend on
+	// in-memory order.
+	static_assert(sizeof(AuraSourceComponent) == 28,
+		"AuraSourceComponent layout changed — update Save/Load and IsValidConfig");
+
+	// ─── Gate: aura emits only if N matching entities are nearby ─
+	struct AuraRequirementComponent
+	{
+		int32_t        MinReceivers = 1;
+		TargetableFlag CounterFlag = TargetableFlag::Unit;  // what to count
+		int32_t        Radius = 4096;
+	};
+
+	// ─── Gate: this object's own operation requires N nearby ────
+	struct OperationalRequirementComponent
+	{
+		int32_t        MinReceivers = 1;
+		TargetableFlag CounterFlag = TargetableFlag::Unit;
+		int32_t        Radius = 4096;
+	};
+
+	// Transient: resolved by OperationalResolveSystem
+	struct OpStateComponent { bool Satisfied = false; };
+
+	static void RegisterAuraComponents(EntityRegistry& reg)
+	{
+		reg.RegisterPod<TeamComponent>(40);
+		reg.RegisterPod<StatsComponent>(41);
+		EntityRegistry::RegisterAuto<AuraSourceComponent>(reg,42);
+		reg.RegisterPod<AuraRequirementComponent>(43);
+		reg.RegisterPod<OperationalRequirementComponent>(44);
+		reg.RegisterPod<OpStateComponent>(45);
+	}
+
+	static void BuildTargetableGrid(EntityRegistry& reg, SpatialGrid& grid)
+	{
+		grid.Clear();
+		reg.ForEachOrdered<TargetableComponent, Position>(
+			[&](EntityObject& self, TargetableComponent& tc, Position& pos)
+			{
+					if (tc.Flag == TargetableFlag::None) return;
+					grid.Insert(pos.X, pos.Y, self.ID());
+			});
+	}
+
+	static bool AuraTeamMatches(EntityRegistry& reg, EntityObject* source,
+								EntityObject* receiver, AuraTarget mode)
+	{
+		if (mode == AuraTarget::Anyone) return true;
+		const auto* st = reg.Get<TeamComponent>(source);
+		const auto* rt = reg.Get<TeamComponent>(receiver);
+		if (!st || !rt) return false;   // cannot determine team → reject
+		switch (mode)
+		{
+		case AuraTarget::Allies:  return st->Team == rt->Team;
+		case AuraTarget::Enemies: return st->Team != rt->Team;
+		default:                  return true;
+		}
+	}
+
+	struct AuraContribution { int32_t Magnitude; StackPolicy Policy; int32_t Cap; };
+
+	static int32_t ResolveAuraContributions(const std::vector<AuraContribution>& cs)
+	{
+		if (cs.empty()) return 0;
+
+		int32_t sumStacked = 0;
+		int32_t maxNone = std::numeric_limits<int32_t>::min();
+		bool    hasNone = false;
+		int32_t capAll = std::numeric_limits<int32_t>::max();
+		bool    hasCapped = false;
+
+		for (const auto& c : cs)
+		{
+			switch (c.Policy)
+			{
+			case StackPolicy::None:
+				hasNone = true;
+				maxNone = std::max(maxNone, c.Magnitude);
+				break;
+			case StackPolicy::Stack:
+				sumStacked += c.Magnitude;
+				break;
+			case StackPolicy::Capped:
+				hasCapped = true;
+				sumStacked += c.Magnitude;
+				capAll = std::min(capAll, c.Cap);
+				break;
+			}
+		}
+
+		if (hasNone)   return maxNone;
+		if (hasCapped) return std::min(sumStacked, capAll);
+		return sumStacked;
+	}
+
+	static void AuraResolveSystem(EntityRegistry& reg, SpatialGrid& grid)
+	{
+		// 1. Reset every stat's modifiers.
+		reg.ForEachOrderedAll<StatsComponent>([](EntityObject&, StatsComponent& s)
+		{
+				s.DamageMod = 0; s.ArmorMod = 0; s.SpeedMod = 0;
+		});
+
+		// 2. Grid of active targetables — the candidate set for every query.
+		BuildTargetableGrid(reg, grid);
+
+		// 3. Collect contributions.
+		struct PerStat { std::array<std::vector<AuraContribution>, StatKindCount> V; };
+		std::unordered_map<uint64_t, PerStat> bucket;
+
+		reg.ForEachOrderedAll<AuraSourceComponent, Position>(
+			[&](EntityObject& source, AuraSourceComponent& aura, Position& pos)
+			{
+					if (!aura.IsValidConfig()) return;
+
+					// ── Origin: container for garrisoned source, self otherwise ──
+					Position origin = pos;
+					bool isGarrisoned = false;
+					if (auto* gc = reg.Get<GarrisonedComponent>(&source))
+					{
+						isGarrisoned = true;
+						EntityObject* container = reg.Resolve(gc->ContainerId);
+						if (!container || !container->IsAlive()) return;
+						const auto* cp = reg.Get<Position>(container);
+						if (!cp) return;
+						origin = *cp;
+					}
+					else if (!source.IsActive())
+					{
+						return;
+					}
+
+					// ═════════════════════════════════════
+					// GATE — required receiver count
+					// ═════════════════════════════════════
+					if (auto* req = reg.Get<AuraRequirementComponent>(&source))
+					{
+						int32_t count = 0;
+						grid.Query(origin.X, origin.Y, req->Radius, [&](EntityID id)
+						{
+									if (id == source.ID()) return;
+									if (isGarrisoned)
+									{
+										EntityObject* container = reg.Resolve(
+											reg.Get<GarrisonedComponent>(&source)->ContainerId);
+										if (container && id == container->ID()) return;
+									}
+									EntityObject* t = reg.Resolve(id);
+									if (!t) return;
+									const auto* tt = reg.Get<TargetableComponent>(t);
+									if (!tt || !HasFlag(tt->Flag, req->CounterFlag)) return;
+									const auto* tp = reg.Get<Position>(t);
+									if (!tp) return;
+									const int64_t dx = int64_t(tp->X) - origin.X;
+									const int64_t dy = int64_t(tp->Y) - origin.Y;
+									if (dx * dx + dy * dy > int64_t(req->Radius) * req->Radius) return;
+									++count;
+						});
+
+						// THE ACTUAL GATE. If this return is missing or the comparison
+						// is inverted, the buff applies regardless of count.
+						if (count < req->MinReceivers)
+						{
+							Debug::Log("[aura] gate blocked: source=%llu count=%d min=%d\n",
+								(unsigned long long)source.ID().Value, count, req->MinReceivers);
+							return;
+						}
+					}
+
+					// ═════════════════════════════════════
+					// EMIT — exact distance check inside grid.Query
+					// ═════════════════════════════════════
+					const size_t statIdx = static_cast<size_t>(aura.Kind);
+					if (statIdx >= StatKindCount) return;
+
+					grid.Query(origin.X, origin.Y, aura.Radius, [&](EntityID id)
+					{
+								if (id == source.ID()) return;
+								if (isGarrisoned)
+								{
+									EntityObject* container = reg.Resolve(
+										reg.Get<GarrisonedComponent>(&source)->ContainerId);
+									if (container && id == container->ID()) return;
+								}
+								EntityObject* t = reg.Resolve(id);
+								if (!t) return;
+								const auto* tt = reg.Get<TargetableComponent>(t);
+								if (!tt || !HasFlag(tt->Flag, aura.ReceiverFlag)) return;
+								if (!AuraTeamMatches(reg, &source, t, aura.Target)) return;
+								if (!reg.Get<StatsComponent>(t)) return;
+
+								const auto* tp = reg.Get<Position>(t);
+								if (!tp) return;
+								const int64_t dx = int64_t(tp->X) - origin.X;
+								const int64_t dy = int64_t(tp->Y) - origin.Y;
+								if (dx * dx + dy * dy > int64_t(aura.Radius) * aura.Radius) return;
+
+								bucket[id.Value].V[statIdx].push_back({
+									aura.Magnitude, aura.Policy, aura.Cap });
+					});
+			});
+
+		// 4. Apply.
+		for (auto& [key, perStat] : bucket)
+		{
+			EntityObject* r = reg.Resolve(EntityID { key });
+			if (!r) continue;
+			auto* s = reg.Get<StatsComponent>(r);
+			if (!s) continue;
+			s->DamageMod = ResolveAuraContributions(perStat.V[static_cast<size_t>(StatKind::Damage)]);
+			s->ArmorMod = ResolveAuraContributions(perStat.V[static_cast<size_t>(StatKind::Armor)]);
+			s->SpeedMod = ResolveAuraContributions(perStat.V[static_cast<size_t>(StatKind::Speed)]);
+		}
+	}
+
+	static void OperationalResolveSystem(EntityRegistry& reg, SpatialGrid& grid)
+	{
+		BuildTargetableGrid(reg, grid);
+
+		reg.ForEachOrdered<OperationalRequirementComponent, Position>(
+			[&](EntityObject& self, OperationalRequirementComponent& req, Position& pos)
+			{
+					int32_t count = 0;
+					grid.Query(pos.X, pos.Y, req.Radius, [&](EntityID id)
+					{
+								if (id == self.ID()) return;
+								EntityObject* t = reg.Resolve(id);
+								if (!t) return;
+								const auto* tt = reg.Get<TargetableComponent>(t);
+								if (!tt || !HasFlag(tt->Flag, req.CounterFlag)) return;
+								const auto* tp = reg.Get<Position>(t);
+								if (!tp) return;
+								const int64_t dx = int64_t(tp->X) - pos.X;
+								const int64_t dy = int64_t(tp->Y) - pos.Y;
+								if (dx * dx + dy * dy > int64_t(req.Radius) * req.Radius) return;
+								++count;
+					});
+
+					// Get or create OpState, then update it.
+					auto* state = reg.Get<OpStateComponent>(&self);
+					if (!state)
+						state = reg.Add<OpStateComponent>(&self);
+					if (!state)
+					{
+						Debug::Log("[op] failed to add OpState to %llu\n",
+							(unsigned long long)self.ID().Value);
+						return;
+					}
+					state->Satisfied = (count >= req.MinReceivers);
+
+					Debug::Log("[op] gate: self=%llu count=%d min=%d satisfied=%d\n",
+						(unsigned long long)self.ID().Value,
+						count, req.MinReceivers, state->Satisfied ? 1 : 0);
+			});
+	}
+
+	// ─── Query helpers ─────────────────────────────────────────
+	static int32_t EffectiveStat(EntityRegistry& reg, EntityObject* p, StatKind kind)
+	{
+		const auto* s = reg.Get<StatsComponent>(p);
+		return s ? s->Effective(kind) : 0;
+	}
+
+	static bool IsOperational(EntityRegistry& reg, EntityObject* p)
+	{
+		const auto* state = reg.Get<OpStateComponent>(p);
+		return state == nullptr || state->Satisfied;   // no requirement → always operational
+	}
+
+	static EntityObject* SpawnAuraUnit(EntityRegistry& reg, int32_t x, int32_t y,
+										uint32_t team = 0,
+										TargetableFlag flag = TargetableFlag::Unit)
+	{
+		EntityObject* p = reg.Create(AbstractIndex::Unit);
+		if (!p) return nullptr;
+		reg.Add<Health>(p, Health { 100 });
+		reg.Add<Position>(p, Position { x, y });
+		auto* tc = reg.Add<TargetableComponent>(p);
+		tc->Flag = flag;
+		tc->Owner = p->ID();
+		reg.Add<TeamComponent>(p, TeamComponent { team });
+		reg.Add<StatsComponent>(p, StatsComponent { });
+		return p;
+	}
+
+	struct AuraSetup
+	{
+		EntityRegistry Reg;
+		SpatialGrid    Grid;
+		explicit AuraSetup(uint32_t capacity = 256)
+			: Reg { capacity }
+			, Grid { RA2WorldExtent, RA2WorldExtent, 1024 }
+		{
+			RegisterTestComponents(Reg);
+			RegisterTargetingPods(Reg);
+			RegisterAuraComponents(Reg);
+		}
+		void Resolve()
+		{
+			AuraResolveSystem(Reg, Grid);
+			OperationalResolveSystem(Reg, Grid);
+		}
+	};
+
+	static void TestAuraBasicBuff()
+	{
+		AuraSetup s;
+		auto* emitter = SpawnAuraUnit(s.Reg, 0, 0);
+		auto* receiver = SpawnAuraUnit(s.Reg, 500, 0);
+		CHECK(emitter && receiver);
+		if (!emitter || !receiver) return;
+
+		auto* aura = s.Reg.Add<AuraSourceComponent>(emitter);
+		aura->Kind = StatKind::Damage; aura->Magnitude = 5;
+		aura->Policy = StackPolicy::Stack; aura->Radius = 1000;
+
+		s.Resolve();
+
+		CHECK(EffectiveStat(s.Reg, receiver, StatKind::Damage) == 15);
+		CHECK(EffectiveStat(s.Reg, receiver, StatKind::Armor) == 0);
+		CHECK(EffectiveStat(s.Reg, receiver, StatKind::Speed) == 100);
+
+		// Emitter doesn't buff itself
+		CHECK(EffectiveStat(s.Reg, emitter, StatKind::Damage) == 10);
+	}
+
+	static void TestAuraLeaveRadius()
+	{
+		AuraSetup s;
+		auto* emitter = SpawnAuraUnit(s.Reg, 0, 0);
+		auto* receiver = SpawnAuraUnit(s.Reg, 500, 0);
+		auto* aura = s.Reg.Add<AuraSourceComponent>(emitter);
+		aura->Kind = StatKind::Damage; aura->Magnitude = 5;
+		aura->Policy = StackPolicy::Stack; aura->Radius = 1000;
+
+		s.Resolve();
+		CHECK(EffectiveStat(s.Reg, receiver, StatKind::Damage) == 15);
+
+		s.Reg.Get<Position>(receiver)->X = 5000;
+		s.Resolve();
+		CHECK(EffectiveStat(s.Reg, receiver, StatKind::Damage) == 10);   // buff gone
+	}
+
+	static void TestAuraStacking()
+	{
+		AuraSetup s;
+		auto* a1 = SpawnAuraUnit(s.Reg, 0, 0);
+		auto* a2 = SpawnAuraUnit(s.Reg, 500, 0);
+		auto* r = SpawnAuraUnit(s.Reg, 250, 0);
+
+		for (auto* e : { a1, a2 })
+		{
+			auto* aura = s.Reg.Add<AuraSourceComponent>(e);
+			aura->Kind = StatKind::Damage; aura->Magnitude = 5;
+			aura->Policy = StackPolicy::Stack; aura->Radius = 1000;
+		}
+
+		s.Resolve();
+		CHECK(EffectiveStat(s.Reg, r, StatKind::Damage) == 20);   // 10 + 5 + 5
+	}
+
+	static void TestAuraNonStacking()
+	{
+		AuraSetup s;
+		auto* a1 = SpawnAuraUnit(s.Reg, 0, 0);
+		auto* a2 = SpawnAuraUnit(s.Reg, 500, 0);
+		auto* r = SpawnAuraUnit(s.Reg, 250, 0);
+
+		auto* aura1 = s.Reg.Add<AuraSourceComponent>(a1);
+		aura1->Kind = StatKind::Damage; aura1->Magnitude = 5;
+		aura1->Policy = StackPolicy::None; aura1->Radius = 1000;
+
+		auto* aura2 = s.Reg.Add<AuraSourceComponent>(a2);
+		aura2->Kind = StatKind::Damage; aura2->Magnitude = 15;
+		aura2->Policy = StackPolicy::None; aura2->Radius = 1000;
+
+		s.Resolve();
+		CHECK(EffectiveStat(s.Reg, r, StatKind::Damage) == 25);   // 10 + 15 (max, not sum)
+	}
+
+	static void TestAuraCapped()
+	{
+		AuraSetup s;
+		auto* r = SpawnAuraUnit(s.Reg, 500, 500);
+		for (int i = 0; i < 5; ++i)
+		{
+			auto* e = SpawnAuraUnit(s.Reg, i * 100, 0);
+			auto* aura = s.Reg.Add<AuraSourceComponent>(e);
+			aura->Kind = StatKind::Damage; aura->Magnitude = 10;
+			aura->Policy = StackPolicy::Capped; aura->Cap = 25;
+			aura->Radius = 5000;
+		}
+
+		s.Resolve();
+		CHECK(EffectiveStat(s.Reg, r, StatKind::Damage) == 35);   // 10 + min(50, 25)
+	}
+
+	static void TestAuraMixedPolicyNoneDominates()
+	{
+		AuraSetup s;
+		auto* a1 = SpawnAuraUnit(s.Reg, 0, 0);
+		auto* a2 = SpawnAuraUnit(s.Reg, 500, 0);
+		auto* r = SpawnAuraUnit(s.Reg, 250, 0);
+
+		auto* aura1 = s.Reg.Add<AuraSourceComponent>(a1);
+		aura1->Kind = StatKind::Damage; aura1->Magnitude = 30;
+		aura1->Policy = StackPolicy::None; aura1->Radius = 1000;
+
+		auto* aura2 = s.Reg.Add<AuraSourceComponent>(a2);
+		aura2->Kind = StatKind::Damage; aura2->Magnitude = 10;
+		aura2->Policy = StackPolicy::Stack; aura2->Radius = 1000;
+
+		s.Resolve();
+		// Rule: any None → max of all magnitudes (30, not 30+10)
+		CHECK(EffectiveStat(s.Reg, r, StatKind::Damage) == 40);
+	}
+
+	static void TestAuraRequiresReceivers()
+	{
+		AuraSetup s;
+		auto* emitter = SpawnAuraUnit(s.Reg, 0, 0);
+		auto* aura = s.Reg.Add<AuraSourceComponent>(emitter);
+		aura->Kind = StatKind::Damage; aura->Magnitude = 5;
+		aura->Policy = StackPolicy::Stack; aura->Radius = 5000;
+
+		auto* req = s.Reg.Add<AuraRequirementComponent>(emitter);
+		req->MinReceivers = 3;
+		req->CounterFlag = TargetableFlag::Unit;
+		req->Radius = 5000;
+
+		auto* r1 = SpawnAuraUnit(s.Reg, 500, 0);
+		auto* r2 = SpawnAuraUnit(s.Reg, -500, 0);
+
+		// 2 units → gate fails, no one gets the buff
+		s.Resolve();
+		CHECK(EffectiveStat(s.Reg, r1, StatKind::Damage) == 10);
+		CHECK(EffectiveStat(s.Reg, r2, StatKind::Damage) == 10);
+
+		auto* r3 = SpawnAuraUnit(s.Reg, 0, 500);
+
+		// 3 units → gate passes, all buffed
+		s.Resolve();
+		CHECK(EffectiveStat(s.Reg, r1, StatKind::Damage) == 15);
+		CHECK(EffectiveStat(s.Reg, r2, StatKind::Damage) == 15);
+		CHECK(EffectiveStat(s.Reg, r3, StatKind::Damage) == 15);
+	}
+
+	static void TestOperationalRequiresReceivers()
+	{
+		AuraSetup s;
+		auto* gate = SpawnAuraUnit(s.Reg, 0, 0);
+		auto* req = s.Reg.Add<OperationalRequirementComponent>(gate);
+		req->MinReceivers = 2;
+		req->CounterFlag = TargetableFlag::Unit;
+		req->Radius = 2000;
+
+		s.Resolve();
+		CHECK(!IsOperational(s.Reg, gate));
+
+		auto* u1 = SpawnAuraUnit(s.Reg, 500, 0);
+		s.Resolve();
+		CHECK(!IsOperational(s.Reg, gate));   // still 1
+
+		SpawnAuraUnit(s.Reg, 1000, 0);
+		s.Resolve();
+		CHECK(IsOperational(s.Reg, gate));    // 2 units → on
+
+		s.Reg.Destroy(u1);
+		s.Reg.EndFrame();
+		s.Resolve();
+		CHECK(!IsOperational(s.Reg, gate));   // back to 1 → off
+	}
+
+	static void TestAuraTeamFilterAllies()
+	{
+		AuraSetup s;
+		auto* emitter = SpawnAuraUnit(s.Reg, 0, 0, /*team*/ 0);
+		auto* ally = SpawnAuraUnit(s.Reg, 500, 0, 0);
+		auto* enemy = SpawnAuraUnit(s.Reg, -500, 0, 1);
+
+		auto* aura = s.Reg.Add<AuraSourceComponent>(emitter);
+		aura->Kind = StatKind::Damage; aura->Magnitude = 5;
+		aura->Policy = StackPolicy::Stack; aura->Radius = 1000;
+		aura->Target = AuraTarget::Allies;
+
+		s.Resolve();
+		CHECK(EffectiveStat(s.Reg, ally, StatKind::Damage) == 15);
+		CHECK(EffectiveStat(s.Reg, enemy, StatKind::Damage) == 10);
+	}
+
+	static void TestAuraTeamFilterEnemies()
+	{
+		AuraSetup s;
+		auto* emitter = SpawnAuraUnit(s.Reg, 0, 0, 0);
+		auto* ally = SpawnAuraUnit(s.Reg, 500, 0, 0);
+		auto* enemy = SpawnAuraUnit(s.Reg, -500, 0, 1);
+
+		auto* aura = s.Reg.Add<AuraSourceComponent>(emitter);
+		aura->Kind = StatKind::Damage; aura->Magnitude = -5;   // debuff
+		aura->Policy = StackPolicy::Stack; aura->Radius = 1000;
+		aura->Target = AuraTarget::Enemies;
+
+		s.Resolve();
+		CHECK(EffectiveStat(s.Reg, ally, StatKind::Damage) == 10);   // untouched
+		CHECK(EffectiveStat(s.Reg, enemy, StatKind::Damage) == 5);    // -5
+	}
+
+	static void TestAuraFlagFilter()
+	{
+		AuraSetup s;
+		auto* emitter = SpawnAuraUnit(s.Reg, 0, 0);
+		auto* unit = SpawnAuraUnit(s.Reg, 500, 0, 0, TargetableFlag::Unit);
+		auto* aircraft = SpawnAuraUnit(s.Reg, -500, 0, 0, TargetableFlag::Aircraft);
+
+		auto* aura = s.Reg.Add<AuraSourceComponent>(emitter);
+		aura->Kind = StatKind::Damage; aura->Magnitude = 5;
+		aura->Policy = StackPolicy::Stack; aura->Radius = 1000;
+		aura->ReceiverFlag = TargetableFlag::Unit;
+
+		s.Resolve();
+		CHECK(EffectiveStat(s.Reg, unit, StatKind::Damage) == 15);
+		CHECK(EffectiveStat(s.Reg, aircraft, StatKind::Damage) == 10);
+	}
+
+	static void TestAuraDifferentStats()
+	{
+		AuraSetup s;
+		auto* a1 = SpawnAuraUnit(s.Reg, 0, 0);
+		auto* a2 = SpawnAuraUnit(s.Reg, 500, 0);
+		auto* r = SpawnAuraUnit(s.Reg, 250, 0);
+
+		auto* aura1 = s.Reg.Add<AuraSourceComponent>(a1);
+		aura1->Kind = StatKind::Damage; aura1->Magnitude = 10;
+		aura1->Policy = StackPolicy::Stack; aura1->Radius = 1000;
+
+		auto* aura2 = s.Reg.Add<AuraSourceComponent>(a2);
+		aura2->Kind = StatKind::Armor; aura2->Magnitude = 5;
+		aura2->Policy = StackPolicy::Stack; aura2->Radius = 1000;
+
+		s.Resolve();
+		CHECK(EffectiveStat(s.Reg, r, StatKind::Damage) == 20);
+		CHECK(EffectiveStat(s.Reg, r, StatKind::Armor) == 5);
+		CHECK(EffectiveStat(s.Reg, r, StatKind::Speed) == 100);
+	}
+
+	static void TestAuraSaveLoad()
+	{
+		AuraSetup live;
+		auto* emitter = SpawnAuraUnit(live.Reg, 0, 0);
+		auto* receiver = SpawnAuraUnit(live.Reg, 500, 0);
+		auto* aura = live.Reg.Add<AuraSourceComponent>(emitter);
+		aura->Kind = StatKind::Damage; aura->Magnitude = 5;
+		aura->Policy = StackPolicy::Stack; aura->Radius = 1000;
+
+		live.Resolve();
+		CHECK(EffectiveStat(live.Reg, receiver, StatKind::Damage) == 15);
+
+		const auto blob = live.Reg.Save();
+		CHECK(!blob.empty());
+
+		AuraSetup loaded;
+		CHECK(loaded.Reg.Load(blob));
+
+		auto* lr = loaded.Reg.Resolve(receiver->ID());
+		CHECK(lr != nullptr);
+		if (!lr) return;
+
+		// Before rebuild: values came from the save
+		CHECK(EffectiveStat(loaded.Reg, lr, StatKind::Damage) == 15);
+
+		// After rebuild: identical result
+		loaded.Resolve();
+		CHECK(EffectiveStat(loaded.Reg, lr, StatKind::Damage) == 15);
+	}
+
+	static void TestAuraDeterminism()
+	{
+		auto buildAndRun = [](EntityRegistry& reg, SpatialGrid& grid)
+			{
+				RegisterTestComponents(reg);
+				RegisterTargetingPods(reg);
+				RegisterAuraComponents(reg);
+
+				for (int i = 0; i < 10; ++i)
+				{
+					auto* e = SpawnAuraUnit(reg, i * 1000, 0);
+					auto* aura = reg.Add<AuraSourceComponent>(e);
+					aura->Kind = (StatKind)(i % 3);
+					aura->Magnitude = 5 + i;
+					aura->Policy = StackPolicy::Stack;
+					aura->Radius = 3000;
+				}
+				for (int i = 0; i < 20; ++i)
+					SpawnAuraUnit(reg, 5000 + i * 500, 500);
+
+				AuraResolveSystem(reg, grid);
+				OperationalResolveSystem(reg, grid);
+				reg.EndFrame();
+			};
+
+		EntityRegistry a(256), b(256);
+		SpatialGrid ga(RA2WorldExtent, RA2WorldExtent, 1024);
+		SpatialGrid gb(RA2WorldExtent, RA2WorldExtent, 1024);
+
+		buildAndRun(a, ga);
+		buildAndRun(b, gb);
+
+		CHECK(a.FrameCRC() == b.FrameCRC());
+		CHECK(a.StateHash() == b.StateHash());
+	}
+
+//
+// ═════════════════════════════════════════════
+
+// ═════════════════════════════════════════════
+// Garrisoned targeting pass.
+// Iterates inactive firers with CanFireWhileGarrisoned. Queries from the
+// CONTAINER's position (not the firer's stored one, which is where it was
+// before entering). Skips the firer's own container (a Battle Fortress
+// cannot target itself).
+//
+// Priority modes:
+//   Specific — pick highest weight; tie-break by distance, then EntityID
+//   Random   — deterministic weighted pick; seed = (firer.ID, frame)
+// ═════════════════════════════════════════════
+	static uint32_t DeterministicHash(uint64_t a, uint64_t b)
+	{
+		uint64_t h = a * 6364136223846793005ull + b;
+		h ^= h >> 33;
+		h *= 0xff51afd7ed558ccdull;
+		h ^= h >> 33;
+		return uint32_t(h);
+	}
+
+	// Simulate one shot from a garrisoned soldier at its currently-targeted enemy.
+	// Reads TargetingComponent::Target; applies Normal damage to the target.
+	// Returns damage actually applied (0 if no target).
+	static int32_t SimulateGarrisonedFire(EntityRegistry& reg, EntityObject* firer, int32_t damage)
+	{
+		auto* ft = reg.Get<TargetingComponent>(firer);
+		if (!ft || !ft->Target.IsValid()) return 0;
+		EntityObject* t = reg.Resolve(ft->Target.Get());
+		if (!t) return 0;
+		return ApplyDamage(reg, t, { damage, 0, DamageKind::Normal });
+	}
+
+	static void GarrisonedTargetingPass(EntityRegistry& reg, SpatialGrid& grid)
+	{
+		const uint64_t frame = reg.Frame();
+
+		reg.ForEachOrderedAll<TargetingComponent>(
+			[&](EntityObject& firer, TargetingComponent& ft)
+			{
+					if (!ft.CanFireWhileGarrisoned) return;
+					auto* gc = reg.Get<GarrisonedComponent>(&firer);
+					if (!gc) return;
+
+					EntityObject* container = reg.Resolve(gc->ContainerId);
+					if (!container || !container->IsAlive()) return;
+					const auto* cp = reg.Get<Position>(container);
+					if (!cp) return;
+
+					const auto* prio = reg.Get<TargetPriorityComponent>(&firer);
+					const bool random = prio && prio->Mode == 1;
+					Debug::Log("[GarrTarget] firer=%llu prio=%p mode=%d random=%d\n",
+					(unsigned long long)firer.ID().Value,
+					(const void*)prio,
+					prio ? prio->Mode : -1,
+					random ? 1 : 0);
+
+					// ═══════════════════════════════════════════════════════
+					// Specific mode only: keep the current target if still valid.
+					// In Random mode we must NOT early-return here, otherwise
+					// random picks never re-roll. This guard is the fix.
+					// ═══════════════════════════════════════════════════════
+					if (!random && ft.Target.IsValid())
+					{
+						EntityObject* cur = reg.Resolve(ft.Target.Get());
+						if (IsValidTarget(reg, &firer, cur, TargetMode::Auto)) return;
+						ft.Target.Reset();
+					}
+
+					// ── Candidate collection ──
+					struct Cand { EntityObject* obj; int32_t weight; int64_t dist; };
+					std::vector<Cand> pool;
+
+					const EntityID firerID = firer.ID();
+					const EntityID containerID = container->ID();
+
+					grid.Query(cp->X, cp->Y, ft.Radius, [&](EntityID id)
+					{
+								if (id == firerID || id == containerID) return;
+								EntityObject* t = reg.Resolve(id);
+								if (!IsValidTarget(reg, &firer, t, TargetMode::Auto)) return;
+
+								const auto* tt = reg.Get<TargetableComponent>(t);
+								if (!tt) return;
+
+								const int32_t w = prio ? prio->WeightFor(tt->Flag) : 1;
+								if (w <= 0) return;
+
+								const auto* tp = reg.Get<Position>(t);
+								if (!tp) return;
+								const int64_t dx = tp->X - cp->X;
+								const int64_t dy = tp->Y - cp->Y;
+								pool.push_back({ t, w, dx * dx + dy * dy });
+					});
+
+					if (pool.empty())
+					{
+						ft.Target.Reset();
+						return;
+					}
+
+					// ── Selection ──
+					EntityObject* best = nullptr;
+
+					if (random)
+					{
+						int64_t total = 0;
+						for (const auto& c : pool) total += c.weight;
+						if (total <= 0) { ft.Target.Reset(); return; }
+
+						const uint32_t roll =
+							DeterministicHash(firerID.Value, frame) % uint32_t(total);
+						Debug::Log("[GarrTarget] pool=%zu total=%lld\n",
+						pool.size(), (long long)total);
+						 
+						int64_t acc = 0;
+						for (const auto& c : pool)
+						{
+							acc += c.weight;
+							if (int64_t(roll) < acc) { best = c.obj; break; }
+						}
+					}
+					else
+					{
+						int32_t  bestW = -1;
+						int64_t  bestD = INT64_MAX;
+						uint64_t bestId = UINT64_MAX;
+						for (const auto& c : pool)
+						{
+							if (c.weight > bestW
+								|| (c.weight == bestW && c.dist < bestD)
+								|| (c.weight == bestW && c.dist == bestD
+									&& c.obj->ID().Value < bestId))
+							{
+								bestW = c.weight;
+								bestD = c.dist;
+								bestId = c.obj->ID().Value;
+								best = c.obj;
+							}
+						}
+					}
+
+					ft.Target.Assign(best ? best->ID() : EntityID { }, reg);
+			});
+	}
+
+	// ═════════════════════════════════════════════
+	// Scripting actions for garrison lifecycle
+	// ═════════════════════════════════════════════
+
+// params: [0]=building AbstractIndex [1]=occupant AbstractIndex
+//         [2]=count [3]=x [4]=y
+	class SpawnGarrisonAction : public IScriptRunner
+	{
+	public:
+		bool Init(ScriptContext&, const ScriptInvocation&) override { return true; }
+
+		bool Execute(ScriptContext& ctx, const ScriptInvocation& inv) override
+		{
+			if (inv.Params.size() < 5)
+				ctx.Error("SpawnGarrison: need 5 params");
+
+			const auto bType = static_cast<AbstractIndex>(inv.Params[0].AsInt());
+			const auto oType = static_cast<AbstractIndex>(inv.Params[1].AsInt());
+			const int  count = int(inv.Params[2].AsInt());
+			const int  x = int(inv.Params[3].AsInt());
+			const int  y = int(inv.Params[4].AsInt());
+
+			if (count < 0 || count > 32)
+				ctx.Error("SpawnGarrison: count %d out of range", count);
+
+			EntityObject* building = ctx.Reg.Create(bType);
+			if (!building) { ctx.Warn("SpawnGarrison: pool full (building)"); return false; }
+			ctx.Reg.Add<Position>(building, Position { x, y });
+			ctx.Reg.Add<Health>(building, Health { 1000 });
+			auto* g = ctx.Reg.Add<GarrisonComponent>(building);
+			if (g) g->MaxSlots = count;
+
+			for (int i = 0; i < count; ++i)
+			{
+				EntityObject* occ = ctx.Reg.Create(oType);
+				if (!occ) { ctx.Warn("SpawnGarrison: pool full at occupant %d", i); break; }
+				ctx.Reg.Add<Position>(occ, Position { x, y });
+				ctx.Reg.Add<Health>(occ, Health { 100 });
+				if (!EnterGarrison(ctx.Reg, building, occ))
+					ctx.Warn("SpawnGarrison: EnterGarrison failed at %d", i);
+			}
+			return true;
+		}
+	};
+
+	// params: [0]=count to kill
+	class GarrisonKillOccupantsAction : public IScriptRunner
+	{
+	public:
+		bool Init(ScriptContext&, const ScriptInvocation&) override { return true; }
+
+		bool Execute(ScriptContext& ctx, const ScriptInvocation& inv) override
+		{
+			const int count = int(inv.Params.size() > 0 ? inv.Params[0].AsInt() : 1);
+
+			EntityObject* building = nullptr;
+			ctx.Reg.ForEachOrdered<GarrisonComponent>([&](EntityObject& e, GarrisonComponent&)
+	 {
+			 if (!building) building = &e;
+			});
+			if (!building) { ctx.Warn("GarrisonKill: no garrison"); return false; }
+
+			auto* g = ctx.Reg.Get<GarrisonComponent>(building);
+			if (!g) return false;
+
+			int killed = 0;
+			const std::vector<EntityID> snapshot = g->Occupants;
+			for (const EntityID id : snapshot)
+			{
+				if (killed >= count) break;
+				EntityObject* occ = ctx.Reg.Resolve(id);
+				if (!occ || !occ->IsAlive()) continue;
+				ctx.Reg.Destroy(occ);
+				++killed;
+			}
+			PruneDeadGarrisonOccupants(ctx.Reg);
+			ctx.Log("GarrisonKill: killed %d/%d", killed, count);
+			return true;
+		}
+	};
+
+	// params: none. Errors if no garrison exists, logs if one does.
+	class GarrisonCheckAction : public IScriptRunner
+	{
+	public:
+		bool Init(ScriptContext&, const ScriptInvocation&) override { return true; }
+
+		bool Execute(ScriptContext& ctx, const ScriptInvocation&) override
+		{
+			EntityObject* building = nullptr;
+			ctx.Reg.ForEachOrdered<GarrisonComponent>([&](EntityObject& e, GarrisonComponent&)
+	 {
+			 if (!building) building = &e;
+			});
+			if (!building)
+				ctx.Error("GarrisonCheck: no garrison in world");
+
+			const auto* g = ctx.Reg.Get<GarrisonComponent>(building);
+			ctx.Log("GarrisonCheck: alive=%d occupants=%zu",
+				building->IsAlive() ? 1 : 0, g ? g->Occupants.size() : 0);
+			return true;
+		}
+	};
+
+	static void TestGarrisonedTankPrioritizesBuilding()
+	{
+		EntityRegistry reg(256);
+		RegisterTestComponents(reg);
+		RegisterTargetingPods(reg);
+		RegisterGarrisonComponents(reg);
+		RegisterAuraComponents(reg);  // brings in the aura helpers; harmless
+
+		// Garrison container at (500, 0)
+		auto* building = reg.Create(AbstractIndex::Building);
+		reg.Add<Health>(building, Health { 5000 });
+		reg.Add<Position>(building, Position { 500, 0 });
+		reg.Add<GarrisonComponent>(building);
+
+		// Low-priority infantry at (1000, 0) — closer
+		auto* lowPrio = reg.Create(AbstractIndex::Infantry);
+		reg.Add<Health>(lowPrio, Health { 100 });
+		reg.Add<Position>(lowPrio, Position { 1000, 0 });
+		{
+			auto* tc = reg.Add<TargetableComponent>(lowPrio);
+			tc->Flag = TargetableFlag::Infantry;
+			tc->Owner = lowPrio->ID();
+		}
+		reg.Add<CloakComponent>(lowPrio, CloakComponent { false });
+
+		// High-priority building at (2000, 0) — farther
+		auto* highPrio = reg.Create(AbstractIndex::Building);
+		reg.Add<Health>(highPrio, Health { 500 });
+		reg.Add<Position>(highPrio, Position { 2000, 0 });
+		{
+			auto* tc = reg.Add<TargetableComponent>(highPrio);
+			tc->Flag = TargetableFlag::Building;
+			tc->Owner = highPrio->ID();
+		}
+		reg.Add<CloakComponent>(highPrio, CloakComponent { false });
+
+		// Tank garrisoned inside the building
+		auto* tank = reg.Create(AbstractIndex::Unit);
+		reg.Add<Health>(tank, Health { 300 });
+		reg.Add<Position>(tank, Position { 500, 0 });       // its pre-garrison position
+		auto* ft = reg.Add<TargetingComponent>(tank);
+		ft->LastTargetableFlag = TargetableFlag::Unit | TargetableFlag::Building | TargetableFlag::Infantry;
+		ft->Radius = 5000;
+		ft->CanFireWhileGarrisoned = true;
+		auto* prio = reg.Add<TargetPriorityComponent>(tank);
+		prio->Add(TargetableFlag::Building, 10);
+		prio->Add(TargetableFlag::Infantry, 1);
+
+		CHECK(EnterGarrison(reg, building, tank));
+		CHECK(!tank->IsActive());
+
+		SpatialGrid grid(RA2WorldExtent, RA2WorldExtent, 1024);
+		BuildTargetableGrid(reg, grid);
+		GarrisonedTargetingPass(reg, grid);
+
+		CHECK(ft->Target.IsValid());
+		CHECK(reg.Resolve(ft->Target.Get()) == highPrio);   // building, not infantry
+		CHECK(reg.Resolve(ft->Target.Get()) != building);   // not the container either
+	}
+
+	static void TestGarrisonedTankWithoutFlagDoesNothing()
+	{
+		EntityRegistry reg(128);
+		RegisterTestComponents(reg);
+		RegisterTargetingPods(reg);
+		RegisterGarrisonComponents(reg);
+
+		auto* building = reg.Create(AbstractIndex::Building);
+		reg.Add<Health>(building, Health { 5000 });
+		reg.Add<Position>(building, Position { 0, 0 });
+		reg.Add<GarrisonComponent>(building);
+
+		auto* enemy = reg.Create(AbstractIndex::Unit);
+		reg.Add<Health>(enemy, Health { 100 });
+		reg.Add<Position>(enemy, Position { 500, 0 });
+		{
+			auto* tc = reg.Add<TargetableComponent>(enemy);
+			tc->Flag = TargetableFlag::Unit;
+			tc->Owner = enemy->ID();
+		}
+		reg.Add<CloakComponent>(enemy, CloakComponent { false });
+
+		auto* tank = reg.Create(AbstractIndex::Unit);
+		reg.Add<Health>(tank, Health { 300 });
+		reg.Add<Position>(tank, Position { 0, 0 });
+		auto* ft = reg.Add<TargetingComponent>(tank);
+		ft->LastTargetableFlag = TargetableFlag::Unit;
+		ft->Radius = 5000;
+		ft->CanFireWhileGarrisoned = false;              // <── off
+		CHECK(EnterGarrison(reg, building, tank));
+
+		SpatialGrid grid(RA2WorldExtent, RA2WorldExtent, 1024);
+		BuildTargetableGrid(reg, grid);
+		GarrisonedTargetingPass(reg, grid);
+
+		CHECK(!ft->Target.IsValid());
+	}
+
+	static void TestGarrisonedTankRandomMode()
+	{
+		EntityRegistry reg(128);
+		RegisterTestComponents(reg);
+		RegisterTargetingPods(reg);
+		RegisterGarrisonComponents(reg);
+
+		auto* building = reg.Create(AbstractIndex::Building);
+		reg.Add<Health>(building, Health { 5000 });
+		reg.Add<Position>(building, Position { 0, 0 });
+		reg.Add<GarrisonComponent>(building);
+
+		std::vector<EntityObject*> enemies;
+		for (int i = 0; i < 4; ++i)
+		{
+			auto* e = reg.Create(AbstractIndex::Unit);
+			reg.Add<Health>(e, Health { 100 });
+			reg.Add<Position>(e, Position { 500 + i * 200, 0 });
+			auto* tc = reg.Add<TargetableComponent>(e);
+			tc->Flag = TargetableFlag::Unit;
+			tc->Owner = e->ID();
+			reg.Add<CloakComponent>(e, CloakComponent { false });
+			enemies.push_back(e);
+		}
+
+		auto* tank = reg.Create(AbstractIndex::Unit);
+		reg.Add<Health>(tank, Health { 300 });
+		reg.Add<Position>(tank, Position { 0, 0 });
+		auto* ft = reg.Add<TargetingComponent>(tank);
+		ft->LastTargetableFlag = TargetableFlag::Unit;
+		ft->Radius = 5000;
+		ft->CanFireWhileGarrisoned = true;
+		auto* prio = reg.Add<TargetPriorityComponent>(tank);
+		prio->Add(TargetableFlag::Unit, 1);              // equal weight — random only
+		prio->Mode = 1;                                   // Random
+		CHECK(EnterGarrison(reg, building, tank));
+
+		SpatialGrid grid(RA2WorldExtent, RA2WorldExtent, 1024);
+
+		std::set<uint64_t> distinctPicks;
+		for (int frame = 0; frame < 40; ++frame)
+		{
+			reg.EndFrame();
+			BuildTargetableGrid(reg, grid);
+			GarrisonedTargetingPass(reg, grid);
+
+			CHECK(ft->Target.IsValid());
+			if (ft->Target.IsValid())
+				distinctPicks.insert(ft->Target.Get().Value);
+		}
+
+		// Over 40 frames, 4 equal-weight candidates, we must see >= 2 distinct picks.
+		// Expected: ~all 4. Fails loudly if RNG is broken or always picks nearest.
+		CHECK(distinctPicks.size() >= 2);
+		CHECK(distinctPicks.size() <= 4);
+	}
+
+	static void TestUngarrisonedTankUsesNormalPass()
+	{
+		EntityRegistry reg(128);
+		RegisterTestComponents(reg);
+		RegisterTargetingPods(reg);
+		RegisterGarrisonComponents(reg);
+
+		auto* building = reg.Create(AbstractIndex::Building);
+		reg.Add<Health>(building, Health { 5000 });
+		reg.Add<Position>(building, Position { 0, 0 });
+		reg.Add<GarrisonComponent>(building);
+
+		auto* enemy = reg.Create(AbstractIndex::Unit);
+		reg.Add<Health>(enemy, Health { 100 });
+		reg.Add<Position>(enemy, Position { 500, 0 });
+		{
+			auto* tc = reg.Add<TargetableComponent>(enemy);
+			tc->Flag = TargetableFlag::Unit;
+			tc->Owner = enemy->ID();
+		}
+		reg.Add<CloakComponent>(enemy, CloakComponent { false });
+
+		auto* tank = reg.Create(AbstractIndex::Unit);
+		reg.Add<Health>(tank, Health { 300 });
+		reg.Add<Position>(tank, Position { 100, 0 });
+		auto* ft = reg.Add<TargetingComponent>(tank);
+		ft->LastTargetableFlag = TargetableFlag::Unit;
+		ft->Radius = 5000;
+		ft->CanFireWhileGarrisoned = true;
+
+		SpatialGrid grid(RA2WorldExtent, RA2WorldExtent, 1024);
+
+		// Active: normal pass picks it up
+		TargetingPassGrid(reg, grid);
+		CHECK(ft->Target.IsValid());
+		CHECK(reg.Resolve(ft->Target.Get()) == enemy);
+
+		// Enter garrison; normal pass stops touching it
+		EnterGarrison(reg, building, tank);
+		ft->Target.Reset();
+		TargetingPassGrid(reg, grid);
+		CHECK(!ft->Target.IsValid());              // active-only pass skips garrisoned
+
+		// But GarrisonedTargetingPass fires from the container
+		BuildTargetableGrid(reg, grid);
+		GarrisonedTargetingPass(reg, grid);
+		CHECK(ft->Target.IsValid());
+		CHECK(reg.Resolve(ft->Target.Get()) == enemy);
+	}
+
+	static void TestGarrisonedAuraRadiatesFromContainer()
+	{
+		AuraSetup s;
+		auto* emitter = SpawnAuraUnit(s.Reg, 0, 0);       // pre-garrison: origin (0, 0)
+		auto* ally = SpawnAuraUnit(s.Reg, 700, 0);       // 700 leptons away from (0, 0)
+		auto* building = s.Reg.Create(AbstractIndex::Building);
+		s.Reg.Add<Health>(building, Health { 5000 });
+		s.Reg.Add<Position>(building, Position { 500, 0 });
+		s.Reg.Add<GarrisonComponent>(building);
+
+		auto* aura = s.Reg.Add<AuraSourceComponent>(emitter);
+		aura->Kind = StatKind::Damage; aura->Magnitude = 5;
+		aura->Policy = StackPolicy::Stack;
+		aura->Radius = 500;                                  // 500-lepton range
+		aura->ReceiverFlag = TargetableFlag::Unit;
+		aura->Target = AuraTarget::Anyone;
+
+		// Before garrison: emitter at (0, 0), ally at (700, 0) → 700 > 500 → NOT buffed
+		s.Resolve();
+		CHECK(EffectiveStat(s.Reg, ally, StatKind::Damage) == 10);
+
+		// Garrison the emitter
+		CHECK(EnterGarrison(s.Reg, building, emitter));
+
+		// Aura now radiates from building at (500, 0). Ally at (700, 0) is 200 away → buffed
+		s.Resolve();
+		CHECK(EffectiveStat(s.Reg, ally, StatKind::Damage) == 15);
+	}
+
+	static void TestUngarrisonAuraRevertsOrigin()
+	{
+		AuraSetup s;
+		auto* emitter = SpawnAuraUnit(s.Reg, 0, 0);
+		auto* ally = SpawnAuraUnit(s.Reg, 700, 0);
+		auto* building = s.Reg.Create(AbstractIndex::Building);
+		s.Reg.Add<Health>(building, Health { 5000 });
+		s.Reg.Add<Position>(building, Position { 500, 0 });
+		s.Reg.Add<GarrisonComponent>(building);
+
+		auto* aura = s.Reg.Add<AuraSourceComponent>(emitter);
+		aura->Kind = StatKind::Damage; aura->Magnitude = 5;
+		aura->Policy = StackPolicy::Stack;
+		aura->Radius = 500;
+		aura->ReceiverFlag = TargetableFlag::Unit;
+		aura->Target = AuraTarget::Anyone;
+
+		EnterGarrison(s.Reg, building, emitter);
+		s.Resolve();
+		CHECK(EffectiveStat(s.Reg, ally, StatKind::Damage) == 15);   // buffed via container
+
+		// Exit garrison
+		CHECK(ExitGarrison(s.Reg, emitter));
+		CHECK(emitter->IsActive());
+
+		// Aura origin reverts to emitter's Position (0, 0); ally is 700 away → unbuffed
+		s.Resolve();
+		CHECK(EffectiveStat(s.Reg, ally, StatKind::Damage) == 10);
+	}
+
+	static void TestMultipleGarrisonedAurasStack()
+	{
+		AuraSetup s;
+		auto* building = s.Reg.Create(AbstractIndex::Building);
+		s.Reg.Add<Health>(building, Health { 5000 });
+		s.Reg.Add<Position>(building, Position { 0, 0 });
+		s.Reg.Add<GarrisonComponent>(building);
+
+		auto* ally = SpawnAuraUnit(s.Reg, 200, 0);
+
+		for (int i = 0; i < 3; ++i)
+		{
+			auto* e = SpawnAuraUnit(s.Reg, i * 1000, 0);   // distinct pre-garrison positions
+			auto* aura = s.Reg.Add<AuraSourceComponent>(e);
+			aura->Kind = StatKind::Damage; aura->Magnitude = 3;
+			aura->Policy = StackPolicy::Stack;
+			aura->Radius = 500;
+			aura->ReceiverFlag = TargetableFlag::Unit;
+			aura->Target = AuraTarget::Anyone;
+			CHECK(EnterGarrison(s.Reg, building, e));
+		}
+
+		s.Resolve();
+		// All 3 auras radiate from (0, 0). Ally at (200, 0) gets all three.
+		CHECK(EffectiveStat(s.Reg, ally, StatKind::Damage) == 19);   // 10 + 3 + 3 + 3
+	}
+
+	static void TestScriptSpawnsGarrison()
+	{
+		InstallScriptingTestScripts();     // includes SpawnGarrison from the register call
+		EntityRegistry reg(256);
+		RegisterTestComponents(reg);
+		RegisterTargetingPods(reg);
+		RegisterGarrisonComponents(reg);
+		RegisterScriptingComponents(reg);
+
+		auto* trig = reg.Create(AbstractIndex::Action, false);
+		auto* tc = reg.Add<TriggerComponent>(trig);
+		tc->Event = EventKind::Always;
+		tc->ActionScriptId = uint32_t(ScriptType::GetArrayIndexByID("SpawnGarrison"));
+		tc->SetActionParam(0, ScriptParam::FromInt(int64_t(AbstractIndex::Building)));
+		tc->SetActionParam(1, ScriptParam::FromInt(int64_t(AbstractIndex::Infantry)));
+		tc->SetActionParam(2, ScriptParam::FromInt(3));
+		tc->SetActionParam(3, ScriptParam::FromInt(500));
+		tc->SetActionParam(4, ScriptParam::FromInt(0));
+
+		ScriptContext ctx { reg };
+		InitAllScripts(ctx);
+		TriggerSystem(reg, ctx);
+
+		CHECK(tc->Fired);
+		CHECK(reg.Count(AbstractIndex::Building) == 1);
+		CHECK(reg.Count(AbstractIndex::Infantry) == 3);
+
+		EntityObject* building = nullptr;
+		reg.ForEachOrdered<GarrisonComponent>([&](EntityObject& e, GarrisonComponent&)
+	 {
+			 if (!building) building = &e;
+		});
+		CHECK(building != nullptr);
+		if (!building) return;
+
+		const auto* g = reg.Get<GarrisonComponent>(building);
+		CHECK(g && g->Occupants.size() == 3);
+
+		for (const EntityID id : g->Occupants)
+		{
+			EntityObject* occ = reg.Resolve(id);
+			CHECK(occ && occ->IsAlive() && !occ->IsActive());
+			CHECK(occ && reg.Get<GarrisonedComponent>(occ) != nullptr);
+		}
+
+		ScriptType::Clear();
+	}
+
+	static void TestScriptKillsGarrisonOccupants()
+	{
+		InstallScriptingTestScripts();
+		EntityRegistry reg(256);
+		RegisterTestComponents(reg);
+		RegisterTargetingPods(reg);
+		RegisterGarrisonComponents(reg);
+		RegisterScriptingComponents(reg);
+
+		// Spawn first
+		auto* spawnTrig = reg.Create(AbstractIndex::Action, false);
+		auto* st = reg.Add<TriggerComponent>(spawnTrig);
+		st->Event = EventKind::Always;
+		st->ActionScriptId = uint32_t(ScriptType::GetArrayIndexByID("SpawnGarrison"));
+		st->SetActionParam(0, ScriptParam::FromInt(int64_t(AbstractIndex::Building)));
+		st->SetActionParam(1, ScriptParam::FromInt(int64_t(AbstractIndex::Infantry)));
+		st->SetActionParam(2, ScriptParam::FromInt(4));
+		st->SetActionParam(3, ScriptParam::FromInt(0));
+		st->SetActionParam(4, ScriptParam::FromInt(0));
+
+		// Kill 2
+		auto* killTrig = reg.Create(AbstractIndex::Action, false);
+		auto* kt = reg.Add<TriggerComponent>(killTrig);
+		kt->Event = EventKind::TimeReached;
+		kt->EventThreshold = 5;
+		kt->ActionScriptId = uint32_t(ScriptType::GetArrayIndexByID("GarrisonKill"));
+		kt->SetActionParam(0, ScriptParam::FromInt(2));
+
+		ScriptContext ctx { reg };
+		InitAllScripts(ctx);
+
+		// Frame 0..4: spawn fires, kill waits
+		for (int f = 0; f < 5; ++f)
+		{
+			reg.EndFrame();
+			TriggerSystem(reg, ctx);
+			PruneDeadGarrisonOccupants(reg);
+		}
+
+		CHECK(st->Fired);
+		CHECK(kt->Fired);
+		CHECK(reg.Count(AbstractIndex::Infantry) == 2);   // 4 spawned − 2 killed
+
+		// Remaining occupants still garrisoned, alive
+		EntityObject* building = nullptr;
+		reg.ForEachOrdered<GarrisonComponent>([&](EntityObject& e, GarrisonComponent&)
+	 {
+			 if (!building) building = &e;
+		});
+		CHECK(building != nullptr);
+		if (!building) return;
+		const auto* g = reg.Get<GarrisonComponent>(building);
+		CHECK(g && g->Occupants.size() == 2);
+
+		ScriptType::Clear();
+	}
+
+	static void TestScriptChecksGarrisonLifecycle()
+	{
+		InstallScriptingTestScripts();
+		EntityRegistry reg(256);
+		RegisterTestComponents(reg);
+		RegisterTargetingPods(reg);
+		RegisterGarrisonComponents(reg);
+		RegisterScriptingComponents(reg);
+
+		// Spawn 2 occupants
+		auto* spawnTrig = reg.Create(AbstractIndex::Action, false);
+		auto* st = reg.Add<TriggerComponent>(spawnTrig);
+		st->Event = EventKind::Always;
+		st->ActionScriptId = uint32_t(ScriptType::GetArrayIndexByID("SpawnGarrison"));
+		st->SetActionParam(0, ScriptParam::FromInt(int64_t(AbstractIndex::Building)));
+		st->SetActionParam(1, ScriptParam::FromInt(int64_t(AbstractIndex::Infantry)));
+		st->SetActionParam(2, ScriptParam::FromInt(2));
+		st->SetActionParam(3, ScriptParam::FromInt(0));
+		st->SetActionParam(4, ScriptParam::FromInt(0));
+
+		// Kill all at frame 10
+		auto* killTrig = reg.Create(AbstractIndex::Action, false);
+		auto* kt = reg.Add<TriggerComponent>(killTrig);
+		kt->Event = EventKind::TimeReached;
+		kt->EventThreshold = 10;
+		kt->ActionScriptId = uint32_t(ScriptType::GetArrayIndexByID("GarrisonKill"));
+		kt->SetActionParam(0, ScriptParam::FromInt(2));
+
+		// Check at frame 5 (before kill): garrison alive
+		auto* check1 = reg.Create(AbstractIndex::Action, false);
+		auto* c1 = reg.Add<TriggerComponent>(check1);
+		c1->Event = EventKind::TimeReached;
+		c1->EventThreshold = 5;
+		c1->ActionScriptId = uint32_t(ScriptType::GetArrayIndexByID("GarrisonCheck"));
+
+		// Check at frame 15 (after kill): garrison alive (building survives)
+		auto* check2 = reg.Create(AbstractIndex::Action, false);
+		auto* c2 = reg.Add<TriggerComponent>(check2);
+		c2->Event = EventKind::TimeReached;
+		c2->EventThreshold = 15;
+		c2->ActionScriptId = uint32_t(ScriptType::GetArrayIndexByID("GarrisonCheck"));
+
+		ScriptContext ctx { reg };
+		InitAllScripts(ctx);
+
+		for (int f = 0; f < 20; ++f)
+		{
+			reg.EndFrame();
+			TriggerSystem(reg, ctx);
+			PruneDeadGarrisonOccupants(reg);
+		}
+
+		CHECK(c1->Fired);
+		CHECK(c2->Fired);
+		CHECK(c1->Fired && c2->Fired);
+
+		// Building still alive (occupants killed, building wasn't)
+		CHECK(reg.Count(AbstractIndex::Building) == 1);
+		CHECK(reg.Count(AbstractIndex::Infantry) == 0);
+
+		ScriptType::Clear();
+	}
+
+	static void TestInfantryInGarrisonFiresAtGroundTarget()
+	{
+		EntityRegistry reg(256);
+		RegisterTestComponents(reg);
+		RegisterTargetingPods(reg);
+		RegisterGarrisonComponents(reg);
+
+		auto* building = reg.Create(AbstractIndex::Building);
+		reg.Add<Health>(building, Health { 5000 });
+		reg.Add<Position>(building, Position { 500, 0 });
+		reg.Add<GarrisonComponent>(building);
+
+		auto* enemy = reg.Create(AbstractIndex::Unit);
+		reg.Add<Health>(enemy, Health { 100 });
+		reg.Add<Position>(enemy, Position { 1000, 0 });
+		{
+			auto* tc = reg.Add<TargetableComponent>(enemy);
+			tc->Flag = TargetableFlag::Unit;
+			tc->Owner = enemy->ID();
+		}
+		reg.Add<CloakComponent>(enemy, CloakComponent { false });
+
+		auto* gi = reg.Create(AbstractIndex::Infantry);
+		reg.Add<Health>(gi, Health { 125 });
+		reg.Add<Position>(gi, Position { 0, 0 });          // pre-garrison position
+		auto* ft = reg.Add<TargetingComponent>(gi);
+		ft->LastTargetableFlag = TargetableFlag::Unit | TargetableFlag::Infantry;
+		ft->Radius = 3000;
+		ft->CanFireWhileGarrisoned = true;
+
+		CHECK(EnterGarrison(reg, building, gi));
+		CHECK(!gi->IsActive());
+
+		SpatialGrid grid(RA2WorldExtent, RA2WorldExtent, 1024);
+		BuildTargetableGrid(reg, grid);
+		GarrisonedTargetingPass(reg, grid);
+
+		CHECK(ft->Target.IsValid());
+		CHECK(reg.Resolve(ft->Target.Get()) == enemy);
+
+		// Close the loop: one shot lands
+		const int32_t dealt = SimulateGarrisonedFire(reg, gi, 25);
+		CHECK(dealt == 25);
+		CHECK(reg.Get<Health>(enemy)->Hp == 75);
+	}
+
+	static void TestMultipleInfantryInGarrisonPickIndependently()
+	{
+		EntityRegistry reg(256);
+		RegisterTestComponents(reg);
+		RegisterTargetingPods(reg);
+		RegisterGarrisonComponents(reg);
+
+		auto* building = reg.Create(AbstractIndex::Building);
+		reg.Add<Health>(building, Health { 5000 });
+		reg.Add<Position>(building, Position { 0, 0 });
+		auto* g = reg.Add<GarrisonComponent>(building);
+		g->MaxSlots = 3;
+
+		// Ground enemy at (500, 0)
+		auto* groundEnemy = reg.Create(AbstractIndex::Unit);
+		reg.Add<Health>(groundEnemy, Health { 100 });
+		reg.Add<Position>(groundEnemy, Position { 500, 0 });
+		{
+			auto* tc = reg.Add<TargetableComponent>(groundEnemy);
+			tc->Flag = TargetableFlag::Unit;
+			tc->Owner = groundEnemy->ID();
+		}
+		reg.Add<CloakComponent>(groundEnemy, CloakComponent { false });
+
+		// Air enemy at (0, 500)
+		auto* airEnemy = reg.Create(AbstractIndex::Aircraft);
+		reg.Add<Health>(airEnemy, Health { 100 });
+		reg.Add<Position>(airEnemy, Position { 0, 800 });
+		{
+			auto* tc = reg.Add<TargetableComponent>(airEnemy);
+			tc->Flag = TargetableFlag::Aircraft;
+			tc->Owner = airEnemy->ID();
+		}
+		reg.Add<CloakComponent>(airEnemy, CloakComponent { false });
+
+		// GI: ground only
+		auto* gi = reg.Create(AbstractIndex::Infantry);
+		reg.Add<Health>(gi, Health { 125 });
+		reg.Add<Position>(gi, Position { 0, 0 });
+		{
+			auto* ft = reg.Add<TargetingComponent>(gi);
+			ft->LastTargetableFlag = TargetableFlag::Unit;
+			ft->Radius = 3000;
+			ft->CanFireWhileGarrisoned = true;
+		}
+
+		// Guardian GI: ground + air
+		auto* ggi = reg.Create(AbstractIndex::Infantry);
+		reg.Add<Health>(ggi, Health { 125 });
+		reg.Add<Position>(ggi, Position { 0, 0 });
+		{
+			auto* ft = reg.Add<TargetingComponent>(ggi);
+			ft->LastTargetableFlag = TargetableFlag::Unit | TargetableFlag::Aircraft;
+			ft->Radius = 3000;
+			ft->CanFireWhileGarrisoned = true;
+		}
+
+		// Rocket Infantry: air only
+		auto* rocket = reg.Create(AbstractIndex::Infantry);
+		reg.Add<Health>(rocket, Health { 100 });
+		reg.Add<Position>(rocket, Position { 0, 0 });
+		{
+			auto* ft = reg.Add<TargetingComponent>(rocket);
+			ft->LastTargetableFlag = TargetableFlag::Aircraft;
+			ft->Radius = 3000;
+			ft->CanFireWhileGarrisoned = true;
+		}
+
+		CHECK(EnterGarrison(reg, building, gi));
+		CHECK(EnterGarrison(reg, building, ggi));
+		CHECK(EnterGarrison(reg, building, rocket));
+
+		SpatialGrid grid(RA2WorldExtent, RA2WorldExtent, 1024);
+		BuildTargetableGrid(reg, grid);
+		GarrisonedTargetingPass(reg, grid);
+
+		// Each soldier picks according to its own flag, not a collective vote
+		auto* giFt = reg.Get<TargetingComponent>(gi);
+		auto* ggiFt = reg.Get<TargetingComponent>(ggi);
+		auto* rocketFt = reg.Get<TargetingComponent>(rocket);
+
+		CHECK(giFt->Target.IsValid());
+		CHECK(reg.Resolve(giFt->Target.Get()) == groundEnemy);    // ground only
+
+		CHECK(ggiFt->Target.IsValid());
+		CHECK(reg.Resolve(ggiFt->Target.Get()) == groundEnemy);   // ground is closer than air
+
+		CHECK(rocketFt->Target.IsValid());
+		CHECK(reg.Resolve(rocketFt->Target.Get()) == airEnemy);   // air only
+	}
+
+	static void TestGarrisonEnterPreservesTargetIfStillValid()
+	{
+		EntityRegistry reg(256);
+		RegisterTestComponents(reg);
+		RegisterTargetingPods(reg);
+		RegisterGarrisonComponents(reg);
+
+		auto* building = reg.Create(AbstractIndex::Building);
+		reg.Add<Health>(building, Health { 5000 });
+		reg.Add<Position>(building, Position { 500, 0 });
+		reg.Add<GarrisonComponent>(building);
+
+		auto* enemy = reg.Create(AbstractIndex::Unit);
+		reg.Add<Health>(enemy, Health { 100 });
+		reg.Add<Position>(enemy, Position { 700, 0 });
+		{
+			auto* tc = reg.Add<TargetableComponent>(enemy);
+			tc->Flag = TargetableFlag::Unit;
+			tc->Owner = enemy->ID();
+		}
+		reg.Add<CloakComponent>(enemy, CloakComponent { false });
+
+		auto* gi = reg.Create(AbstractIndex::Infantry);
+		reg.Add<Health>(gi, Health { 125 });
+		reg.Add<Position>(gi, Position { 600, 0 });        // pre-garrison: 100 from enemy
+		auto* ft = reg.Add<TargetingComponent>(gi);
+		ft->LastTargetableFlag = TargetableFlag::Unit;
+		ft->Radius = 1000;
+
+		// Acquire target from own position
+		SpatialGrid grid(RA2WorldExtent, RA2WorldExtent, 1024);
+		TargetingPassGrid(reg, grid);
+		CHECK(ft->Target.IsValid());
+		CHECK(reg.Resolve(ft->Target.Get()) == enemy);
+
+		// Enter garrison: container at (500,0), enemy at (700,0) is 200 away → still in range
+		CHECK(EnterGarrison(reg, building, gi));
+
+		CHECK(ft->Target.IsValid());                       // preserved by transition
+		CHECK(reg.Resolve(ft->Target.Get()) == enemy);     // still the same enemy
+	}
+
+	static void TestGarrisonEnterClearsTargetIfOutOfRange()
+	{
+		EntityRegistry reg(256);
+		RegisterTestComponents(reg);
+		RegisterTargetingPods(reg);
+		RegisterGarrisonComponents(reg);
+
+		auto* building = reg.Create(AbstractIndex::Building);
+		reg.Add<Health>(building, Health { 5000 });
+		reg.Add<Position>(building, Position { 10000, 0 });   // far away
+		reg.Add<GarrisonComponent>(building);
+
+		auto* enemy = reg.Create(AbstractIndex::Unit);
+		reg.Add<Health>(enemy, Health { 100 });
+		reg.Add<Position>(enemy, Position { 500, 0 });
+		{
+			auto* tc = reg.Add<TargetableComponent>(enemy);
+			tc->Flag = TargetableFlag::Unit;
+			tc->Owner = enemy->ID();
+		}
+		reg.Add<CloakComponent>(enemy, CloakComponent { false });
+
+		auto* gi = reg.Create(AbstractIndex::Infantry);
+		reg.Add<Health>(gi, Health { 125 });
+		reg.Add<Position>(gi, Position { 400, 0 });          // 100 from enemy
+		auto* ft = reg.Add<TargetingComponent>(gi);
+		ft->LastTargetableFlag = TargetableFlag::Unit;
+		ft->Radius = 1000;
+
+		SpatialGrid grid(RA2WorldExtent, RA2WorldExtent, 1024);
+		TargetingPassGrid(reg, grid);
+		CHECK(ft->Target.IsValid());
+
+		// Enter garrison at (10000, 0) → enemy is 9500 away, range 1000 → invalid
+		CHECK(EnterGarrison(reg, building, gi));
+		CHECK(!ft->Target.IsValid());                        // cleared by transition
+	}
+
+	static void TestGarrisonExitRevalidatesFromOwnPosition()
+	{
+		EntityRegistry reg(256);
+		RegisterTestComponents(reg);
+		RegisterTargetingPods(reg);
+		RegisterGarrisonComponents(reg);
+
+		auto* building = reg.Create(AbstractIndex::Building);
+		reg.Add<Health>(building, Health { 5000 });
+		reg.Add<Position>(building, Position { 500, 0 });
+		reg.Add<GarrisonComponent>(building);
+
+		auto* enemy = reg.Create(AbstractIndex::Unit);
+		reg.Add<Health>(enemy, Health { 100 });
+		reg.Add<Position>(enemy, Position { 500, 0 });
+		{
+			auto* tc = reg.Add<TargetableComponent>(enemy);
+			tc->Flag = TargetableFlag::Unit;
+			tc->Owner = enemy->ID();
+		}
+		reg.Add<CloakComponent>(enemy, CloakComponent { false });
+
+		auto* gi = reg.Create(AbstractIndex::Infantry);
+		reg.Add<Health>(gi, Health { 125 });
+		reg.Add<Position>(gi, Position { 500, 0 });         // pre-garrison: at container position
+		auto* ft = reg.Add<TargetingComponent>(gi);
+		ft->LastTargetableFlag = TargetableFlag::Unit;
+		ft->Radius = 1000;
+		ft->CanFireWhileGarrisoned = true;
+
+		CHECK(EnterGarrison(reg, building, gi));
+
+		SpatialGrid grid(RA2WorldExtent, RA2WorldExtent, 1024);
+		BuildTargetableGrid(reg, grid);
+		GarrisonedTargetingPass(reg, grid);
+		CHECK(ft->Target.IsValid());
+
+		// Move infantry's own position far away, then exit → target invalid
+		reg.Get<Position>(gi)->X = 10000;
+		CHECK(ExitGarrison(reg, gi));
+		CHECK(!ft->Target.IsValid());                       // cleared by exit revalidation
+	}
+
+	static void TestContainerDeathRevalidatesTarget()
+	{
+		EntityRegistry reg(256);
+		RegisterTestComponents(reg);
+		RegisterTargetingPods(reg);
+		RegisterGarrisonComponents(reg);
+
+		auto* building = reg.Create(AbstractIndex::Building);
+		reg.Add<Health>(building, Health { 500 });
+		reg.Add<Position>(building, Position { 500, 0 });
+		reg.Add<GarrisonComponent>(building);
+
+		auto* enemy = reg.Create(AbstractIndex::Unit);
+		reg.Add<Health>(enemy, Health { 100 });
+		reg.Add<Position>(enemy, Position { 500, 0 });
+		{
+			auto* tc = reg.Add<TargetableComponent>(enemy);
+			tc->Flag = TargetableFlag::Unit;
+			tc->Owner = enemy->ID();
+		}
+		reg.Add<CloakComponent>(enemy, CloakComponent { false });
+
+		// Infantry positioned far from container
+		auto* gi = reg.Create(AbstractIndex::Infantry);
+		reg.Add<Health>(gi, Health { 125 });
+		reg.Add<Position>(gi, Position { 10000, 0 });       // far from enemy
+		auto* ft = reg.Add<TargetingComponent>(gi);
+		ft->LastTargetableFlag = TargetableFlag::Unit;
+		ft->Radius = 1000;                                  // enemy at (500,0) is 9500 away
+		ft->CanFireWhileGarrisoned = true;
+
+		CHECK(EnterGarrison(reg, building, gi));
+
+		// While garrisoned, effective position is (500,0). Acquire.
+		SpatialGrid grid(RA2WorldExtent, RA2WorldExtent, 1024);
+		BuildTargetableGrid(reg, grid);
+		GarrisonedTargetingPass(reg, grid);
+		CHECK(ft->Target.IsValid());
+
+		// Wire cascade, kill building
+		reg.AddObserver([&reg](InvalidReason r, EntityObject* p)
+		{
+				if (r == InvalidReason::Deleted && reg.Get<GarrisonComponent>(p))
+					FreeGarrisonOnDestroy(reg, p);
+		});
+		reg.Destroy(building);
+
+		// Freed infantry is active, its target re-evaluated from own position (10000,0)
+		CHECK(gi->IsActive());
+		CHECK(reg.Get<GarrisonedComponent>(gi) == nullptr);
+		CHECK(!ft->Target.IsValid());                       // 9500 > 1000 → cleared
+
+		reg.EndFrame();
+	}
+
+	static void TestGarrisonSustainedFireOverFrames()
+	{
+		EntityRegistry reg(256);
+		RegisterTestComponents(reg);
+		RegisterTargetingPods(reg);
+		RegisterGarrisonComponents(reg);
+
+		auto* building = reg.Create(AbstractIndex::Building);
+		reg.Add<Health>(building, Health { 5000 });
+		reg.Add<Position>(building, Position { 0, 0 });
+		reg.Add<GarrisonComponent>(building);
+
+		std::vector<EntityObject*> enemies;
+		for (int i = 0; i < 3; ++i)
+		{
+			auto* e = reg.Create(AbstractIndex::Unit);
+			reg.Add<Health>(e, Health { 30 });               // 3 shots to kill
+			reg.Add<Position>(e, Position { 500 + i * 300, 0 });
+			{
+				auto* tc = reg.Add<TargetableComponent>(e);
+				tc->Flag = TargetableFlag::Unit;
+				tc->Owner = e->ID();
+			}
+			reg.Add<CloakComponent>(e, CloakComponent { false });
+			enemies.push_back(e);
+		}
+
+		std::vector<EntityObject*> gis;
+		for (int i = 0; i < 3; ++i)
+		{
+			auto* gi = reg.Create(AbstractIndex::Infantry);
+			reg.Add<Health>(gi, Health { 125 });
+			reg.Add<Position>(gi, Position { 0, 0 });
+			auto* ft = reg.Add<TargetingComponent>(gi);
+			ft->LastTargetableFlag = TargetableFlag::Unit;
+			ft->Radius = 5000;
+			ft->CanFireWhileGarrisoned = true;
+			CHECK(EnterGarrison(reg, building, gi));
+			gis.push_back(gi);
+		}
+
+		SpatialGrid grid(RA2WorldExtent, RA2WorldExtent, 1024);
+
+		for (int frame = 0; frame < 5; ++frame)
+		{
+			reg.EndFrame();
+			BuildTargetableGrid(reg, grid);
+			GarrisonedTargetingPass(reg, grid);
+
+			for (EntityObject* gi : gis)
+				SimulateGarrisonedFire(reg, gi, 10);
+		}
+
+		// 3 GIs × 5 shots × 10 damage = 150 damage total. Enemy HP 30 each → all die.
+		CHECK(reg.Count(AbstractIndex::Unit) == 0);
+		CHECK(reg.Count(AbstractIndex::Infantry) == 3);     // garrison intact
+	}
+
+	static void TestGarrisonTargetingDeterministic()
+	{
+		auto build = [](EntityRegistry& reg, SpatialGrid& grid)
+			{
+				RegisterTestComponents(reg);
+				RegisterTargetingPods(reg);
+				RegisterGarrisonComponents(reg);
+
+				auto* building = reg.Create(AbstractIndex::Building);
+				reg.Add<Health>(building, Health { 5000 });
+				reg.Add<Position>(building, Position { 500, 500 });
+				reg.Add<GarrisonComponent>(building);
+
+				for (int i = 0; i < 4; ++i)
+				{
+					auto* e = reg.Create(AbstractIndex::Unit);
+					reg.Add<Health>(e, Health { 100 });
+					reg.Add<Position>(e, Position { 800 + i * 200, 300 + i * 100 });
+					auto* tc = reg.Add<TargetableComponent>(e);
+					tc->Flag = TargetableFlag::Unit;
+					tc->Owner = e->ID();
+					reg.Add<CloakComponent>(e, CloakComponent { false });
+				}
+
+				for (int i = 0; i < 2; ++i)
+				{
+					auto* gi = reg.Create(AbstractIndex::Infantry);
+					reg.Add<Health>(gi, Health { 125 });
+					reg.Add<Position>(gi, Position { 0, 0 });
+					auto* ft = reg.Add<TargetingComponent>(gi);
+					ft->LastTargetableFlag = TargetableFlag::Unit;
+					ft->Radius = 5000;
+					ft->CanFireWhileGarrisoned = true;
+					EnterGarrison(reg, building, gi);
+				}
+
+				for (int f = 0; f < 10; ++f)
+				{
+					reg.EndFrame();
+					BuildTargetableGrid(reg, grid);
+					GarrisonedTargetingPass(reg, grid);
+				}
+			};
+
+		EntityRegistry a(256), b(256);
+		SpatialGrid ga(RA2WorldExtent, RA2WorldExtent, 1024);
+		SpatialGrid gb(RA2WorldExtent, RA2WorldExtent, 1024);
+
+		build(a, ga);
+		build(b, gb);
+
+		CHECK(a.FrameCRC() == b.FrameCRC());
+		CHECK(a.StateHash() == b.StateHash());
+	}
+
 	//================================================================
 	static int MainTest()
 	{
@@ -9103,19 +11965,50 @@ struct ScratchTest
 		TestTargetingCloakKeepsRefButInvalidatesTarget();
 		TestTargetingUndergroundEmerges();
 
-		TestTargetingMixedLayersAtScale(); // failing
-		TestTargetingTransitionsSurviveSaveLoad(); // failing
-
-		TestGarrisonCascadeOnDestroy(); //pass
-		TestProductionQueueMidSave(); //crash
-		TestMindControlRetargetsWithoutClearingRef(); //failing
+		TestTargetingMixedLayersAtScale();
+		TestTargetingTransitionsSurviveSaveLoad();
+		TestGarrisonCascadeOnDestroy();
+		TestProductionQueueMidSave();
+		TestMindControlRetargetsWithoutClearingRef();
 		
-		TestTargetingThreeCategories(); //pass
-		TestBulletPolicyConfig(); //pass
+		TestTargetingThreeCategories();
+		TestBulletPolicyConfig();
 		TestNonDestructibleConfigOverride();
+
+		TestGarrisonOccupantDiesWhileGarrisoned();
+		TestGarrisonDestroyWithMixedOccupants();
+		TestGarrisonDeadOccupantSlotReuse();
+		TestGarrisonSaveLoadWithStaleOccupants();
+		TestGarrisonIsolationBetweenBuildings();
+		TestGarrisonOccupantStateVisible();
+		TestGarrisonedUnitNotTargetable();
+		TestSniperKillsGarrisonedOccupant();
+		TestC4ClearsGarrison();
+		TestAoEKillsBuildingAndOccupants();
+		TestOccupantAndBuildingDieSameFrame();
+		TestSaveLoadAfterPartialGarrisonKill();
+		TestScriptChecksGarrisonLifecycle();
+		TestScriptKillsGarrisonOccupants();
+		TestScriptSpawnsGarrison();
+		TestMultipleGarrisonedAurasStack();
+		TestUngarrisonAuraRevertsOrigin();
+		TestGarrisonedAuraRadiatesFromContainer();
+		TestUngarrisonedTankUsesNormalPass();
+		TestGarrisonedTankRandomMode();
+		TestGarrisonedTankWithoutFlagDoesNothing();
+		TestGarrisonedTankPrioritizesBuilding();
+		TestGarrisonTargetingDeterministic();
+		TestGarrisonSustainedFireOverFrames();
+		TestContainerDeathRevalidatesTarget();
+		TestGarrisonExitRevalidatesFromOwnPosition();
+		TestGarrisonEnterClearsTargetIfOutOfRange();
+		TestGarrisonEnterPreservesTargetIfStillValid();
+		TestMultipleInfantryInGarrisonPickIndependently();
+		TestInfantryInGarrisonFiresAtGroundTarget();
 		// ═════════════════════════════════════════════
 		// EntityRef tests
 		// ═════════════════════════════════════════════
+		TestEntityRefMove();
 		TestEntityRefBasic();
 		TestEntityRefAutoClearsOnDestroy();
 		TestEntityRefClearsFromMultipleEcsComponents();
@@ -9136,6 +12029,23 @@ struct ScratchTest
 		TestScriptStringPool();
 		TestScriptTypeDuplicate();
 		TestScriptTypeRegistry();
+
+		//===========================================
+		// auras
+		TestAuraBasicBuff();
+		TestAuraLeaveRadius();
+		TestAuraStacking();
+		TestAuraNonStacking();
+		TestAuraCapped();
+		TestAuraRequiresReceivers();
+		TestAuraMixedPolicyNoneDominates();
+		TestOperationalRequiresReceivers();
+		TestAuraTeamFilterAllies();
+		TestAuraTeamFilterEnemies();
+		TestAuraFlagFilter();
+		TestAuraDifferentStats();
+		TestAuraSaveLoad();
+		TestAuraDeterminism();
 
 		LOG("Result: %s (%d failures)\n", Failures ? "FAILED" : "ALL PASSED", Failures);
 		return Failures ? 1 : 0;
