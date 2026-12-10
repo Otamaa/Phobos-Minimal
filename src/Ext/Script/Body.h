@@ -107,7 +107,8 @@ enum class PhobosScripts : int
 	GatherAroundLeader = 10102,
 	LoadIntoTransports = 10103,
 	ChronoshiftToEnemyBase = 10104,
-	RepairDestroyedBridge = 10105,
+	RepairToWarpoint = 10105,
+	RepairDestroyedBridge = 10106,
 
 	// Range 12000-12999 are suplementary/setup pre-actions
 	WaitIfNoTarget = 12000,
@@ -369,6 +370,7 @@ public:
 
 	//
 	static void JumpBackToPreviousScript(TeamClass* pTeam);
+	static void RepairToWarpoint(TeamClass* const pTeam, const int waypoint);
 	static void RepairDestroyedBridge(TeamClass* pTeam, int mode);
 	static std::pair<WeaponTypeClass*, WeaponTypeClass*> GetWeapon(TechnoClass* pTechno);
 

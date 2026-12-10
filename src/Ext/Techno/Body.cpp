@@ -12699,8 +12699,13 @@ constexpr int countSelfHealing(TechnoClass* pThis, const bool infantryHeal)
 {
 	auto const pOwner = pThis->Owner;
 
-	int count = infantryHeal ? pOwner->InfantrySelfHeal : pOwner->UnitsSelfHeal;
+	auto healCount = [infantryHeal](HouseClass* pHouse)
+		{
+			return infantryHeal ? pHouse->InfantrySelfHeal : pHouse->UnitsSelfHeal;
+		};
 
+
+	int count = healCount(pOwner);
 	const bool hasCap = infantryHeal ? FakeRulesClass::Instance()->InfantryGainSelfHealCap.isset() : FakeRulesClass::Instance()->UnitsGainSelfHealCap.isset();
 	const int cap = infantryHeal ? FakeRulesClass::Instance()->InfantryGainSelfHealCap.Fetch() : FakeRulesClass::Instance()->UnitsGainSelfHealCap.Fetch();
 
@@ -12714,19 +12719,17 @@ constexpr int countSelfHealing(TechnoClass* pThis, const bool infantryHeal)
 	const bool allowAlliesInCampaign = FakeRulesClass::Instance()->GainSelfHealFromAllies && SessionClass::IsCampaign();
 	const bool allowAlliesDefault = FakeRulesClass::Instance()->GainSelfHealFromAllies && !SessionClass::IsCampaign();
 
-	if (allowPlayerControl || allowAlliesInCampaign || allowAlliesDefault)
-	{
-		for (auto pHouse : *HouseClass::Array)
-		{
-			if (pHouse != pOwner && !pHouse->Type->MultiplayPassive)
-			{
+	if (allowPlayerControl || allowAlliesInCampaign || allowAlliesDefault) {
+
+		for (auto pHouse : *HouseClass::Array) {
+			if (pHouse != pOwner && !pHouse->Type->MultiplayPassive) {
 				const bool isHuman = pHouse->IsControlledByHuman();
 
 				if ((allowPlayerControl && isHuman)
 					|| (allowAlliesInCampaign && !isHuman && pHouse->IsAlliedWith(pOwner))
 					|| (allowAlliesDefault && pHouse->IsAlliedWith(pOwner)))
 				{
-					count += infantryHeal ? pHouse->InfantrySelfHeal : pHouse->UnitsSelfHeal;
+					count += healCount(pHouse);
 
 					if (hasCap && count >= cap)
 					{
@@ -12743,33 +12746,45 @@ constexpr int countSelfHealing(TechnoClass* pThis, const bool infantryHeal)
 
 constexpr bool CanDoSelfHeal(TechnoClass* pThis , SelfHealGainType type , int& amount)
 {
+	static int cachedFrame = -1;
+	static std::vector<int> cachedCounts[2];
+
 	switch (type)
 	{
 	case SelfHealGainType::Infantry:
-	{
-		if (Unsorted::CurrentFrame.get() % RulesClass::Instance->SelfHealInfantryFrames)
-			return false;
-
-		amount = RulesClass::Instance->SelfHealInfantryAmount * countSelfHealing(pThis , true);
-
-		if (amount <= 0)
-			return false;
-
-		return true;
-	}
 	case SelfHealGainType::Units:
 	{
-		if (Unsorted::CurrentFrame.get() % RulesClass::Instance->SelfHealUnitFrames)
+		const int frame = (type == SelfHealGainType::Infantry ?
+			RulesClass::Instance->SelfHealInfantryFrames :
+			RulesClass::Instance->SelfHealUnitFrames);
+
+		if (Unsorted::CurrentFrame.get() % frame)
 			return false;
 
-		amount = RulesClass::Instance->SelfHealUnitAmount * countSelfHealing(pThis, false);
+		const int houseCount = HouseClass::Array->Count;
+		const int houseIndex = pThis->Owner->ArrayIndex;
+
+		if (cachedFrame != Unsorted::CurrentFrame() || static_cast<int>(cachedCounts[0].size()) != houseCount) {
+			cachedFrame = Unsorted::CurrentFrame();
+			cachedCounts[0].assign(houseCount, -1);
+			cachedCounts[1].assign(houseCount, -1);
+		}
+
+		if (houseIndex < 0 || houseIndex >= houseCount || HouseClass::Array->Items[houseIndex] != pThis->Owner)
+			return countSelfHealing(pThis, type == SelfHealGainType::Infantry);
+
+		int& count = cachedCounts[type == SelfHealGainType::Infantry ? 1 : 0][houseIndex];
+
+		if (count < 0)
+			count = countSelfHealing(pThis, type == SelfHealGainType::Infantry);
+
+		amount = (type == SelfHealGainType::Infantry ? RulesClass::Instance->SelfHealInfantryAmount : RulesClass::Instance->SelfHealUnitAmount) * count;
 
 		if (amount <= 0)
 			return false;
 
 		return true;
 	}
-
 	default:
 		break;
 	}

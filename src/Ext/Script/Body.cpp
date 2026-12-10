@@ -274,6 +274,8 @@ static NOINLINE const char* ToStrings(PhobosScripts from)
 		return "ConditionalJumpCheckHumanIsMostHated";
 	case PhobosScripts::JumpBackToPreviousScript:
 		return "JumpBackToPreviousScript";
+	case PhobosScripts::RepairToWarpoint:
+		return "RepairToWarpoint";
 	case PhobosScripts::RepairDestroyedBridge:
 		return "RepairDestroyedBridge";
 	case PhobosScripts::ChronoshiftToEnemyBase:
@@ -836,6 +838,11 @@ bool ScriptExtData::ProcessScriptActions(TeamClass* pTeam, ScriptActionNode* pTe
 		case PhobosScripts::JumpBackToPreviousScript:
 		{
 			ScriptExtData::JumpBackToPreviousScript(pTeam);  //which branch is this again ?
+			break;
+		}
+		case PhobosScripts::RepairToWarpoint: 
+		{
+			ScriptExtData::RepairToWarpoint(pTeam, argument);
 			break;
 		}
 		case PhobosScripts::RepairDestroyedBridge:
@@ -3476,6 +3483,116 @@ std::pair<WeaponTypeClass*, WeaponTypeClass*> ScriptExtData::GetWeapon(TechnoCla
 	return { TechnoExtData::GetCurrentWeapon(pTechno, false),TechnoExtData::GetCurrentWeapon(pTechno, true) };
 }
 
+
+void ScriptExtData::RepairToWarpoint(TeamClass* const pTeam, const int waypoint)
+{
+	auto wayp = ScenarioClass::Instance->GetWaypointCoords(waypoint);
+
+	if (!wayp.IsValid())
+	{
+		pTeam->StepCompleted = true;
+		return;
+	}
+
+	auto const pCell = MapClass::Instance->TryGetCellAt(wayp);
+
+	if (!pCell)
+	{
+		pTeam->StepCompleted = true;
+		return;
+	}
+
+	StackVector<InfantryClass*, 10> engineers;
+	InfantryClass* pEngineer = nullptr;
+
+	for (FootClass* pFirstUnit = pTeam->FirstUnit; pFirstUnit; pFirstUnit = pFirstUnit->NextTeamMember) {
+
+		if (pFirstUnit->WhatAmI() != AbstractType::Infantry)
+			continue;
+
+		auto const pInfantry = static_cast<InfantryClass*>(pFirstUnit);
+
+		if (!pInfantry->Type->Engineer)
+			continue;
+
+		if (!pEngineer)
+			pEngineer = pInfantry;
+
+		engineers->push_back(pInfantry);
+	}
+
+	if (!pEngineer)
+	{
+		pTeam->StepCompleted = true;
+		return;
+	}
+
+	auto SetEngineerMode = [&](BuildingClass* const pBuilding, const bool canRepair)
+		{
+			for (auto const pInfantry : engineers.container())
+			{
+				const bool captureMission = pInfantry->GetCurrentMission() == Mission::Capture;
+
+				if (canRepair)
+				{
+					if (!captureMission || pInfantry->Destination != pBuilding)
+					{
+						pInfantry->SetDestination(pBuilding, true);
+						pInfantry->QueueMission(Mission::Capture, false);
+						pInfantry->NextMission();
+					}
+				}
+				else if (captureMission)
+				{
+					pInfantry->Guard();
+				}
+			}
+		};
+
+	if (auto const pBuilding = pCell->GetBuilding())
+	{
+		auto const pBuildingType = pBuilding->Type;
+		auto const pBuildingTypeExt = BuildingTypeExtContainer::Instance.Find(pBuildingType);
+
+		if (!pBuilding->IsBeingWarpedOut() && pBuildingTypeExt->EngineerRepairable.Get(pBuildingType->Repairable))
+		{
+			if (pBuildingType->BridgeRepairHut)
+			{
+				if (MapClass::Instance->IsLinkedBridgeDestroyed(pBuilding->GetMapCoords()))
+				{
+					SetEngineerMode(pBuilding, true);
+					return;
+				}
+			}
+			else if (pBuilding->GetCurrentMission() != Mission::Selling)
+			{
+				auto const pBuildingOwner = pBuilding->Owner;
+				const bool lowHealth = pBuilding->Health < pBuildingType->Strength;
+
+				if (pBuildingType->CanBeOccupied && pBuildingType->TechLevel == -1 && pBuildingOwner == HouseClass::FindCivilianSide())
+				{
+					if (lowHealth)
+					{
+						SetEngineerMode(pBuilding, true);
+						return;
+					}
+				}
+				else if (pEngineer->Owner->IsAlliedWith(pBuildingOwner))
+				{
+					if (pBuildingTypeExt->RubbleIntact || pBuildingTypeExt->RubbleIntactRemove || lowHealth)
+					{
+						SetEngineerMode(pBuilding, true);
+						return;
+					}
+				}
+			}
+		}
+	}
+
+	SetEngineerMode(nullptr, false);
+	pTeam->StepCompleted = true;
+}
+
 void ScriptExtData::RepairDestroyedBridge(TeamClass* pTeam, int mode = -1)
 {
 	if (!pTeam)
@@ -3543,8 +3660,8 @@ void ScriptExtData::RepairDestroyedBridge(TeamClass* pTeam, int mode = -1)
 
 	TechnoClass* selectedTarget = pTeam->ArchiveTarget ? static_cast<TechnoClass*>(pTeam->ArchiveTarget) : nullptr;
 	bool isEngineerAmphibious = false;
-	StackVector<FootClass*, 512> engineers {};
-	StackVector<FootClass*, 512> otherTeamMembers {};
+	StackVector<FootClass*, 20> engineers {};
+	StackVector<FootClass*, 20> otherTeamMembers {};
 
 	// Check if there are no engineers
 	for (auto pUnit = pTeam->FirstUnit; pUnit; pUnit = pUnit->NextTeamMember)
