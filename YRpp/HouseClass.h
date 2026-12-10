@@ -523,6 +523,17 @@ public:
 		return (amount > 0) || this->Available_Money() >= -amount;
 	}
 
+	static void TransactOnBoth(HouseClass* pTaker, HouseClass* pVictim, int amount)
+	{
+		if (amount > 0) {
+			pTaker->GiveMoney(amount);
+			pVictim->TakeMoney(amount);
+		} else {
+			pTaker->TakeMoney(amount);
+			pVictim->TakeMoney(amount);
+		}
+	}
+
 	void TransactMoney(int amount) {
 
 		if(amount > 0) {

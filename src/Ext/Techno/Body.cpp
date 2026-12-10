@@ -12770,15 +12770,19 @@ constexpr bool CanDoSelfHeal(TechnoClass* pThis , SelfHealGainType type , int& a
 			cachedCounts[1].assign(houseCount, -1);
 		}
 
-		if (houseIndex < 0 || houseIndex >= houseCount || HouseClass::Array->Items[houseIndex] != pThis->Owner)
-			return countSelfHealing(pThis, type == SelfHealGainType::Infantry);
+		const auto mult = (type == SelfHealGainType::Infantry ? RulesClass::Instance->SelfHealInfantryAmount : RulesClass::Instance->SelfHealUnitAmount);
 
-		int& count = cachedCounts[type == SelfHealGainType::Infantry ? 1 : 0][houseIndex];
+		if (houseIndex < 0 || houseIndex >= houseCount || HouseClass::Array->Items[houseIndex] != pThis->Owner) { 
+			amount = mult* countSelfHealing(pThis, type == SelfHealGainType::Infantry);
+		} else {
 
-		if (count < 0)
-			count = countSelfHealing(pThis, type == SelfHealGainType::Infantry);
+			int& cache = cachedCounts[type == SelfHealGainType::Infantry ? 1 : 0][houseIndex];
 
-		amount = (type == SelfHealGainType::Infantry ? RulesClass::Instance->SelfHealInfantryAmount : RulesClass::Instance->SelfHealUnitAmount) * count;
+			if (cache < 0)
+				cache = mult * countSelfHealing(pThis, type == SelfHealGainType::Infantry);
+
+			amount = cache;
+		}
 
 		if (amount <= 0)
 			return false;
@@ -12948,8 +12952,7 @@ void TechnoExtData::ApplyDrainMoney(TechnoClass* pThis)
 				|| !pSource->Owner->CanTransactMoney(nDrainAmount))
 				return;
 
-			pThis->Owner->TransactMoney(-nDrainAmount);
-			pSource->Owner->TransactMoney(nDrainAmount);
+			HouseClass::TransactOnBoth(pSource->Owner , pThis->Owner, nDrainAmount);
 
 			if (pTypeExt->DrainMoney_Display.Get(FakeRulesClass::Instance()->DrainMoneyDisplay)) {
 				const auto displayTo = pTypeExt->DrainMoney_Display_Houses.Get(FakeRulesClass::Instance()->DrainMoneyDisplay_Houses);
