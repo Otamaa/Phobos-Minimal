@@ -199,6 +199,9 @@ public:
 
 	void _Detach(AbstractClass* target, bool all);
 	void _AI();
+	bool _Is_Forced_To_Explode(CoordStruct& coord);
+	void _Explodes(bool forced);
+	void _Detonate(CoordStruct const& coord);
 
 	FORCEDINLINE BulletClass* _AsBullet() const {
 		return (BulletClass*)this;

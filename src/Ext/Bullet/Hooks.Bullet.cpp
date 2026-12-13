@@ -273,21 +273,6 @@ ASMJIT_PATCH(0x46867F , BulletClass_SetMovement_Parachute, 5)
 	return 0x468689;
 }
 
-ASMJIT_PATCH(0x468EB9, BulletClass_Fire_SplitsA, 6)
-{
-	//GET(BulletClass*, pThis, ESI);
-	GET(BulletTypeClass* const, pType, EAX);
-	return !BulletTypeExtContainer::Instance.Find(pType)->HasSplitBehavior()
-		? 0x468EC7u : 0x468FF4u;
-}
-
-ASMJIT_PATCH(0x468FFA, BulletClass_Fire_SplitsB, 6)
-{
-	GET(BulletTypeClass* const, pType, EAX);
-	return BulletTypeExtContainer::Instance.Find(pType)->HasSplitBehavior()
-		? 0x46909Au : 0x469008u;
-}
-
 ASMJIT_PATCH(0x468000, BulletClass_GetAnimFrame, 6)
 {
 	GET(BulletClass*, pThis, ECX);

@@ -6,46 +6,6 @@
 
 #include <Misc/AresTrajectoryHelper.h>
 
-ASMJIT_PATCH(0x468BE2, BulletClass_ShouldDetonate_Obstacle, 6)
-{
-	GET(BulletClass* const, pThis, ESI);
-	GET(CoordStruct* const, pOutCoords, EDI);
-
-	if (AresBulletObstacleHelper::SubjectToAnything(pThis->Type))
-	{
-		auto const Map = MapClass::Instance();
-		auto const pCellSource = Map->GetCellAt(pThis->SourceCoords);
-		auto const pCellTarget = Map->GetCellAt(pThis->TargetCoords);
-		auto const pCellLast = Map->GetCellAt(pThis->LastMapCoords);
-
-		auto const pOwner = pThis->Owner ? pThis->Owner->Owner : BulletExtContainer::Instance.Find(pThis)->Owner;
-
-		if (AresBulletObstacleHelper::GetObstacle(
-			pCellSource,
-			pCellTarget,
-			pThis->Owner,
-			pThis->Target,
-			pCellLast,
-			*pOutCoords,
-			pThis->Type, pOwner))
-		{
-			return 0x468C76;
-		}
-	}
-
-	if (PhobosBulletObstacleHelper::SubjectToObstacles(pThis->Type))
-	{
-		auto const pCellSource = MapClass::Instance->GetCellAt(pThis->SourceCoords);
-		auto const pCellTarget = MapClass::Instance->GetCellAt(pThis->TargetCoords);
-		auto const pCellCurrent = MapClass::Instance->GetCellAt(pThis->LastMapCoords);
-		auto const pOwner = pThis->Owner ? pThis->Owner->Owner : BulletExtContainer::Instance.Find(pThis)->Owner;
-		if (PhobosBulletObstacleHelper::GetObstacle(pCellSource, pCellTarget, pCellCurrent, pThis->Location, pThis->Owner, pThis->Target, pOwner, pThis->Type, false))
-			return 0x468C9F;
-	}
-
-	return 0x468C86;
-}
-
 ASMJIT_PATCH(0x6F7511, TechnoClass_InRange_Obstacle, 6)
 {
 	GET_BASE(WeaponTypeClass* const, pWeapon, 0x10);

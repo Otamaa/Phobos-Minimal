@@ -195,6 +195,8 @@ ASMJIT_PATCH(0x469B44, BulletClass_Logics_LandTypeCheck, 0x6)
 	return pThis->_GetWarheadTypeExtData()->Conventional_IgnoreUnits ? SkipChecks : 0;
 }
 
+#include <Misc/AresTrajectoryHelper.h>
+
 ASMJIT_PATCH(0x468B72, BulletClass_MoveTo_End, 0x5)
 {
 	GET(FakeBulletClass*, pThis, EBX);
@@ -218,6 +220,206 @@ ASMJIT_PATCH(0x468B72, BulletClass_MoveTo_End, 0x5)
 	return 0;
 }
 
-//BulletClass_Is_Forced_To_Explode
-// Skip a forced detonation check for Level=true projectiles that is now handled in Hooks.Obstacles.cpp.
-DEFINE_JUMP(LJMP, 0x468D08, 0x468D2F);
+bool FakeBulletClass::_Is_Forced_To_Explode(CoordStruct& coord)
+{
+	coord = this->Location;
+	auto pType = this->Type;
+	auto pExt = this->_GetExtData();
+
+#pragma region Trajectory
+
+	if (AresBulletObstacleHelper::SubjectToAnything(pType))
+	{
+		auto const Map = MapClass::Instance();
+		auto const pCellSource = Map->GetCellAt(this->SourceCoords);
+		auto const pCellTarget = Map->GetCellAt(this->TargetCoords);
+		auto const pCellLast = Map->GetCellAt(this->LastMapCoords);
+
+		auto const pOwner = this->Owner ? this->Owner->Owner : pExt->Owner;
+
+		if (AresBulletObstacleHelper::GetObstacle(
+			pCellSource,
+			pCellTarget,
+			this->Owner,
+			this->Target,
+			pCellLast,
+			coord,
+			pType, pOwner))
+		{
+			return true;
+		}
+	}
+
+	if (PhobosBulletObstacleHelper::SubjectToObstacles(pType))
+	{
+		auto const pCellSource = MapClass::Instance->GetCellAt(this->SourceCoords);
+		auto const pCellTarget = MapClass::Instance->GetCellAt(this->TargetCoords);
+		auto const pCellCurrent = MapClass::Instance->GetCellAt(this->LastMapCoords);
+		auto const pOwner = this->Owner ? this->Owner->Owner : pExt->Owner;
+		if (PhobosBulletObstacleHelper::GetObstacle(
+			pCellSource,
+			pCellTarget,
+			pCellCurrent, 
+			this->Location, 
+			this->Owner,
+			this->Target,
+			pOwner,
+			pType,
+			false))
+			return true;
+	}
+
+#pragma endregion
+
+	if (this->GetHeight() <= -CellClass::BridgeHeight) {
+		return true;
+	}
+
+	if (this->Target != NULL && pType->FlakScatter) {
+		CoordStruct pos = this->Location;
+		if (pos.Z < this->Target->GetCoords().Z && this->GetHeight() < 0) {
+			return true;
+		}
+	}
+
+	//BulletClass_Is_Forced_To_Explode
+	// Skip a forced detonation check for Level=true projectiles that is now handled in Hooks.Obstacles.cpp.
+	//if (Class->Level && cell->On_Ground())
+	//{
+	//	return(true);
+	//}
+
+	if (pType->AA && this->Target != NULL) {
+		if (pExt->Trajectory && PhobosTrajectory::CanSnap(pExt->Trajectory)) {
+			return false;
+		}
+
+		if (this->Target->IsInAir() && this->DistanceFromSquared(this->Target) < 128) {
+			return true;
+		}
+	}
+		
+	return false;
+}
+
+#pragma optimize("", off )
+//optimizing this will cause game to crash
+void DetonateTheBullet(BulletClass* pThis, CoordStruct coords, CoordStruct original)
+{
+	pThis->Location = coords;
+	pThis->Detonate(coords);
+	pThis->Location = original;
+}
+#pragma optimize("", on )
+
+ASMJIT_PATCH(0x469008, BulletClass_Explode_Cluster, 0x8)
+{
+	GET(FakeBulletClass*, pThis, ESI);
+	LEA_STACK(CoordStruct*, origCoords, (0x3C - 0x30));
+
+	if (pThis->Type->Cluster > 0)
+	{
+		const auto pTypeExt = pThis->_GetTypeExtData();
+		const int min = pTypeExt->Cluster_Scatter_Min.Get();
+		const int max = pTypeExt->Cluster_Scatter_Max.Get();
+		CoordStruct coord = *origCoords;
+
+		for (int i = 0; i < pThis->Type->Cluster; i++)
+		{
+
+			DetonateTheBullet(pThis, coord, *origCoords);
+
+			if (!BulletExtData::IsReallyAlive(pThis))
+				break;
+
+			const int distance = ScenarioClass::Instance->Random.RandomRanged(min, max);
+			const bool center = ScenarioClass::Instance->Random.RandomBool();
+			coord = MapClass::GetRandomCoordsNear(coord, distance, center);
+		}
+	}
+
+	return 0x469091;
+}
+
+void FakeBulletClass::_Explodes(bool forced)
+{
+	CoordStruct coord = PositionCoord;
+	auto pExt = this->_GetExtData();
+	auto pType = this->Type;
+	auto pTypeExt = this->_GetTypeExtData();
+
+	FootClass* target = NULL;
+	if (flag_cast_to<FootClass*>(this->Target) && this->Target->IsInAir()) {
+		target = (FootClass*)this->Target;
+	}
+
+	const bool HasSplit = pTypeExt->HasSplitBehavior();
+
+	if (!pType->Inaccurate && !pExt->IsInstantDetonation) {
+		if (this->Target != NULL) {
+			auto targetCoords = this->Target->GetCoords();
+
+			if (coord.DistanceFrom(targetCoords) < 32) {
+				auto check_TrajectorySnap = [this, pType, pTypeExt , pExt]() {
+					if (pExt->Trajectory
+						&& PhobosTrajectory::CanSnap(pExt->Trajectory)
+						&& !pExt->SnappedToTarget ){
+						return true;
+					}
+
+					return false;
+				};
+
+				//0x468E61, BulletClass_Explode_TargetSnapChecks1, 0x6
+				if (pType->Inviso || 
+					check_TrajectorySnap() || 
+					(!pType->Arcing && pType->ROT <= 0 && !HasSplit) && !pType->Inaccurate
+					) {
+					coord = targetCoords;
+				}
+			}
+		}
+
+		if (!this->WH && !this->WH->EMEffect && !HasSplit) {
+			if (!forced && !pType->Arcing && pType->ROT <= 0 && this->Data.Location.IsValid()) {
+				coord = this->Data.Location;
+			}
+
+			if (target != NULL && target->InWhichLayer() != Layer::Ground) {
+				if (this->DistanceFromSquared(target) < 128) {
+					coord = target->GetTargetCoords();
+				}
+			}
+			else if (this->Target != NULL && this->DistanceFromSquared(this->Target) < 42) {
+				coord = this->Target->GetCoords();
+				if (auto pBld = cast_to<BuildingClass*, false>(this->Target)) {
+					auto const& offset = pBld->Type->TargetCoordOffset;
+					if (offset.IsValid()) {
+						coord = pBld->GetTargetCoords();
+					}
+				}
+			}
+		}
+	}
+
+	if (!HasSplit) {
+		if (pType->Cluster > 0) {
+			const int min = pTypeExt->Cluster_Scatter_Min.Get();
+			const int max = pTypeExt->Cluster_Scatter_Max.Get();
+			CoordStruct _coord = coord;
+
+			for (int i = 0; i < pType->Cluster; i++) {
+				DetonateTheBullet(this, coord, coord);
+
+				if (!BulletExtData::IsReallyAlive(this))
+					break;
+
+				const int distance = ScenarioClass::Instance->Random.RandomRanged(min, max);
+				const bool center = ScenarioClass::Instance->Random.RandomBool();
+				_coord = MapClass::GetRandomCoordsNear(coord, distance, center);
+			}
+		}
+	} else {
+		this->Detonate(coord);
+	}
+}

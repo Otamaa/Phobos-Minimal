@@ -538,7 +538,7 @@ void FakeBulletClass::_AI()
 			if (!s.forced)
 			{
 				CoordStruct probe = this->Location;
-				s.forced = this->IsForceToExplode(probe);
+				s.forced = this->_Is_Forced_To_Explode(probe);
 				//Debug::LogInfo("[B{:X} f{}]  TAIL IsForceToExplode -> {} probe=({},{},{}) Location=({},{},{})",
 				//	reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(),
 				//	s.forced, CXYZ(probe), CXYZ(this->Location));
@@ -1678,3 +1678,6 @@ void FakeBulletClass::_AI()
 
 DEFINE_FUNCTION_JUMP(VTABLE, 0x7E4740, FakeBulletClass::_AI);
 DEFINE_FUNCTION_JUMP(LJMP, 0x4666E0, FakeBulletClass::_AI);
+
+DEFINE_FUNCTION_JUMP(LJMP, 0x468BB0, FakeBulletClass::_Is_Forced_To_Explode);
+DEFINE_FUNCTION_JUMP(LJMP, 0x468D80, FakeBulletClass::_Explodes);
