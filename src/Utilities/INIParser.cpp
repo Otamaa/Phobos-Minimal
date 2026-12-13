@@ -135,6 +135,11 @@ bool INI_EX::Read3Bool(const char* pSection, const char* pKey, bool* bBuffer)
 	return Read<bool, 3>(this, pSection, pKey, bBuffer);
 }
 
+size_t INI_EX::Read3BoolAndCount(const char* pSection, const char* pKey, bool* bBuffer)
+{
+	return ReadAndCount<bool, 3>(this, pSection, pKey, bBuffer);
+}
+
 bool INI_EX::ReadInteger(const char* pSection, const char* pKey, int* nBuffer)
 {
 	return Read<int, 1>(this, pSection, pKey, nBuffer);

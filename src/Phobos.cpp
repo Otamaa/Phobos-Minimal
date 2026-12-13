@@ -12127,6 +12127,861 @@ BOOL APIENTRY DllMain(HANDLE hInstance, DWORD  ul_reason_for_call, LPVOID lpRese
 	return TRUE;
 }
 
+//
+
+#include <cstdint>
+#include <cstddef>
+#include <string>
+#include <string_view>
+#include <memory>
+#include <mutex>
+#include <condition_variable>
+#include <unordered_map>
+#include <vector>
+#include <functional>
+#include <variant>
+#include <typeindex>
+#include <typeinfo>
+#include <type_traits>
+#include <utility>
+#include <exception>
+#include <iostream>
+#include <atomic>
+
+struct AssetManager
+{
+	// =========================================================
+	// Types
+	// =========================================================
+
+	enum class Kind : std::uint8_t
+	{
+		Unknown,
+		Shape,
+		IsoTile,
+		Voxel,
+		Palette,
+		Font,
+		Sound,
+		VQA,
+		Texture,
+	};
+
+	enum class State : std::uint8_t
+	{
+		Empty,
+		Loading,
+		Loaded,
+		Failed,
+	};
+
+	struct Handle
+	{
+		std::uint32_t Slot = 0;
+		std::uint32_t Generation = 0;
+
+		bool IsValid() const noexcept
+		{
+			return Slot != 0;
+		}
+
+		bool operator==(Handle const&) const = default;
+	};
+
+	struct Key
+	{
+		Kind AssetKind = Kind::Unknown;
+
+		// -1 means no theater.
+		int Theater = -1;
+
+		// 0 means normal assets.
+		std::uint32_t Variant = 0;
+
+		std::string Name;
+
+		bool operator==(Key const&) const = default;
+	};
+
+	struct KeyHash
+	{
+		std::size_t operator()(Key const& key) const noexcept
+		{
+			std::size_t hash =
+				std::hash<std::string> { }(key.Name);
+
+			auto Mix = [&hash](std::uint64_t value)
+				{
+					hash ^= static_cast<std::size_t>(
+						value + 0x9e3779b9u +
+						(hash << 6) + (hash >> 2));
+				};
+
+			Mix(static_cast<std::uint64_t>(key.AssetKind));
+			Mix(static_cast<std::uint64_t>(key.Theater));
+			Mix(static_cast<std::uint64_t>(key.Variant));
+
+			return hash;
+		}
+	};
+
+	// =========================================================
+	// Lease
+	// =========================================================
+
+	template<typename T>
+	struct Lease
+	{
+		static_assert(!std::is_void_v<T>,
+			"Lease<void> is not supported");
+
+		std::shared_ptr<T> Data;
+		Handle Asset;
+
+		T* operator->() const noexcept
+		{
+			return Data.get();
+		}
+
+		T& operator*() const noexcept
+		{
+			return *Data;
+		}
+
+		explicit operator bool() const noexcept
+		{
+			return static_cast<bool>(Data);
+		}
+	};
+
+	template<typename T>
+	using AcquireResult = std::variant<Lease<T>, std::string>;
+
+	using Loader =
+		std::function<std::shared_ptr<void>(Key const&)>;
+
+private:
+
+	// =========================================================
+	// Internal Record
+	// =========================================================
+
+	struct Record
+	{
+		State CurrentState = State::Empty;
+
+		Handle AssetHandle;
+		Key AssetKey;
+
+		std::string Error;
+
+		std::type_index Type { typeid(void) };
+
+		std::shared_ptr<void> Data;
+
+		std::uint32_t References = 0;
+		std::uint32_t Generation = 1;
+	};
+
+	// =========================================================
+	// Shared State
+	// =========================================================
+
+	struct SharedState
+	{
+		mutable std::mutex Mutex;
+
+		std::condition_variable Condition;
+
+		std::unordered_map<Key, Handle, KeyHash> Assets;
+
+		std::vector<Record> Records;
+
+		std::vector<std::uint32_t> FreeSlots;
+
+		bool ShutdownRequested = false;
+	};
+
+	std::shared_ptr<SharedState> Shared =
+		std::make_shared<SharedState>();
+
+	// =========================================================
+	// Name Normalization
+	// =========================================================
+
+	static std::string NormalizeName(std::string name)
+	{
+		for (char& character : name)
+		{
+			if (character == '\\')
+			{
+				character = '/';
+			}
+			else if (character >= 'a' && character <= 'z')
+			{
+				character = static_cast<char>(
+					character - 'a' + 'A');
+			}
+		}
+
+		std::string result;
+		result.reserve(name.size());
+
+		bool previousSlash = false;
+
+		for (char character : name)
+		{
+			if (character == '/')
+			{
+				if (!previousSlash)
+					result.push_back(character);
+
+				previousSlash = true;
+			}
+			else
+			{
+				result.push_back(character);
+				previousSlash = false;
+			}
+		}
+
+		return result;
+	}
+
+	// =========================================================
+	// Handle Access
+	// =========================================================
+
+	static Record& RecordAt(
+		SharedState& state,
+		Handle handle)
+	{
+		return state.Records[handle.Slot - 1];
+	}
+
+	static Record const& RecordAt(
+		SharedState const& state,
+		Handle handle)
+	{
+		return state.Records[handle.Slot - 1];
+	}
+
+	static bool IsCurrent(
+		SharedState const& state,
+		Handle handle)
+	{
+		if (handle.Slot == 0 ||
+			handle.Slot > state.Records.size())
+		{
+			return false;
+		}
+
+		return RecordAt(state, handle).AssetHandle == handle;
+	}
+
+	// =========================================================
+	// Slot Allocation
+	// =========================================================
+
+	static Handle AllocateSlot(
+		SharedState& state,
+		Key const& key)
+	{
+		std::uint32_t slot;
+
+		if (!state.FreeSlots.empty())
+		{
+			slot = state.FreeSlots.back();
+			state.FreeSlots.pop_back();
+		}
+		else
+		{
+			state.Records.emplace_back();
+
+			slot = static_cast<std::uint32_t>(
+				state.Records.size());
+		}
+
+		Record& record = state.Records[slot - 1];
+
+		// Preserve the generation when recycling a slot.
+		const std::uint32_t generation =
+			record.Generation == 0 ? 1 : record.Generation;
+
+		record = Record { };
+		record.Generation = generation;
+
+		record.AssetKey = key;
+		record.CurrentState = State::Loading;
+
+		record.AssetHandle = {
+			slot,
+			generation,
+		};
+
+		state.Assets.emplace(key, record.AssetHandle);
+
+		return record.AssetHandle;
+	}
+
+	// =========================================================
+	// Lease Release
+	// =========================================================
+
+	static void Release(
+		std::shared_ptr<SharedState> const& state,
+		Handle handle)
+	{
+		std::lock_guard lock(state->Mutex);
+
+		if (!IsCurrent(*state, handle))
+			return;
+
+		Record& record = RecordAt(*state, handle);
+
+		if (record.References != 0)
+			record.References--;
+
+		// During shutdown, release the cached allocation
+		// once the last lease disappears.
+		if (state->ShutdownRequested &&
+			record.References == 0)
+		{
+			record.Data.reset();
+		}
+	}
+
+	// =========================================================
+	// Lease Creation
+	// Called ONLY while Mutex is already locked.
+	// =========================================================
+
+	template<typename T>
+	static Lease<T> MakeLeaseLocked(
+		std::shared_ptr<SharedState> const& state,
+		Handle handle,
+		Record& record)
+	{
+		++record.References;
+
+		auto keeper = record.Data;
+
+		std::weak_ptr<SharedState> weakState = state;
+
+		T* pointer = static_cast<T*>(keeper.get());
+
+		std::shared_ptr<T> typed(
+			pointer,
+			[weakState, handle, keeper = std::move(keeper)]
+			(T*) mutable
+			{
+				if (auto lockedState = weakState.lock())
+				{
+					Release(lockedState, handle);
+				}
+
+				// The captured keeper retains the actual asset
+				// allocation until this lease is destroyed.
+				keeper.reset();
+			});
+
+		return Lease<T>{
+			std::move(typed),
+				handle,
+		};
+	}
+
+	// =========================================================
+	// Publish Failure
+	// =========================================================
+
+	static std::string PublishFailure(
+		std::shared_ptr<SharedState> const& state,
+		Handle handle,
+		std::string error)
+	{
+		{
+			std::lock_guard lock(state->Mutex);
+
+			if (IsCurrent(*state, handle))
+			{
+				Record& record = RecordAt(*state, handle);
+
+				record.CurrentState = State::Failed;
+				record.Error = error;
+				record.Data.reset();
+
+				// Keep the failed record indexed.
+				// Evict() can remove it to permit retry.
+			}
+		}
+
+		state->Condition.notify_all();
+
+		return error;
+	}
+
+	// =========================================================
+	// Acquire
+	// =========================================================
+
+	template<typename T>
+	static AcquireResult<T> Acquire(
+		std::shared_ptr<SharedState> const& state,
+		Key key,
+		Loader loader)
+	{
+		static_assert(!std::is_void_v<T>,
+			"Use a concrete asset type");
+
+		key.Name = NormalizeName(std::move(key.Name));
+
+		if (!loader)
+			return std::string("Asset loader is missing");
+
+		Handle handle;
+		bool ownerLoads = false;
+
+		// -----------------------------------------------------
+		// Find or allocate
+		// -----------------------------------------------------
+
+		{
+			std::unique_lock lock(state->Mutex);
+
+			if (state->ShutdownRequested)
+				return std::string(
+					"Asset manager is shutting down");
+
+			auto found = state->Assets.find(key);
+
+			if (found != state->Assets.end())
+			{
+				handle = found->second;
+			}
+			else
+			{
+				handle = AllocateSlot(*state, key);
+				ownerLoads = true;
+			}
+
+			// -------------------------------------------------
+			// Existing asset
+			// -------------------------------------------------
+
+			if (!ownerLoads)
+			{
+				state->Condition.wait(lock, [&]
+				{
+					return !IsCurrent(*state, handle) ||
+						RecordAt(*state, handle).CurrentState
+						!= State::Loading;
+				});
+
+				if (!IsCurrent(*state, handle))
+				{
+					return std::string(
+						"Asset handle became invalid");
+				}
+
+				Record& record = RecordAt(*state, handle);
+
+				if (record.CurrentState == State::Failed)
+					return record.Error;
+
+				if (record.CurrentState != State::Loaded)
+				{
+					return std::string(
+						"Asset record is not loaded");
+				}
+
+				if (record.Type != std::type_index(typeid(T)))
+				{
+					return std::string(
+						"Asset key resolved to the wrong type");
+				}
+
+				// Mutex is already locked.
+				// Do not call another locking function here.
+				return MakeLeaseLocked<T>(
+					state,
+					handle,
+					record);
+			}
+		}
+
+		// -----------------------------------------------------
+		// Owner loads outside the mutex.
+		// -----------------------------------------------------
+
+		std::shared_ptr<void> data;
+
+		try
+		{
+			data = loader(key);
+		}
+		catch (std::exception const& exception)
+		{
+			return PublishFailure(
+				state,
+				handle,
+				exception.what());
+		}
+		catch (...)
+		{
+			return PublishFailure(
+				state,
+				handle,
+				"Unknown asset loading exception");
+		}
+
+		if (!data)
+		{
+			return PublishFailure(
+				state,
+				handle,
+				"Asset loader returned no data");
+		}
+
+		// -----------------------------------------------------
+		// Publish loaded asset
+		// -----------------------------------------------------
+
+		{
+			std::unique_lock lock(state->Mutex);
+
+			if (!IsCurrent(*state, handle))
+			{
+				return std::string(
+					"Asset handle became invalid");
+			}
+
+			Record& record = RecordAt(*state, handle);
+
+			if (state->ShutdownRequested)
+			{
+				record.CurrentState = State::Failed;
+				record.Error = "Asset manager is shutting down";
+
+				lock.unlock();
+				state->Condition.notify_all();
+
+				return std::string(
+					"Asset manager is shutting down");
+			}
+
+			record.Data = std::move(data);
+			record.Type = std::type_index(typeid(T));
+			record.CurrentState = State::Loaded;
+
+			auto lease = MakeLeaseLocked<T>(
+				state,
+				handle,
+				record);
+
+			lock.unlock();
+			state->Condition.notify_all();
+
+			return lease;
+		}
+	}
+
+public:
+
+	// =========================================================
+	// Construction
+	// =========================================================
+
+	AssetManager() = default;
+
+	AssetManager(AssetManager const&) = delete;
+	AssetManager& operator=(AssetManager const&) = delete;
+
+	AssetManager(AssetManager&&) = delete;
+	AssetManager& operator=(AssetManager&&) = delete;
+
+	~AssetManager() = default;
+
+	// =========================================================
+	// Public Load
+	// =========================================================
+
+	template<typename T>
+	AcquireResult<T> Load(
+		Key key,
+		Loader loader)
+	{
+		return Acquire<T>(
+			Shared,
+			std::move(key),
+			std::move(loader));
+	}
+
+	// =========================================================
+	// Resolve
+	// =========================================================
+
+	Handle Resolve(Key key) const
+	{
+		key.Name = NormalizeName(std::move(key.Name));
+
+		std::lock_guard lock(Shared->Mutex);
+
+		auto found = Shared->Assets.find(key);
+
+		if (found == Shared->Assets.end())
+			return Handle { };
+
+		return found->second;
+	}
+
+	// =========================================================
+	// IsLoaded
+	// =========================================================
+
+	bool IsLoaded(Handle handle) const
+	{
+		std::lock_guard lock(Shared->Mutex);
+
+		if (!IsCurrent(*Shared, handle))
+			return false;
+
+		return RecordAt(*Shared, handle).CurrentState
+			== State::Loaded;
+	}
+
+	// =========================================================
+	// Evict
+	// =========================================================
+
+	bool Evict(Handle handle)
+	{
+		std::lock_guard lock(Shared->Mutex);
+
+		if (!IsCurrent(*Shared, handle))
+			return false;
+
+		Record& record = RecordAt(*Shared, handle);
+
+		if (record.References != 0)
+			return false;
+
+		if (record.CurrentState == State::Loading)
+			return false;
+
+		auto found = Shared->Assets.find(record.AssetKey);
+
+		if (found != Shared->Assets.end() &&
+			found->second == handle)
+		{
+			Shared->Assets.erase(found);
+		}
+
+		record.Data.reset();
+		record.Error.clear();
+
+		record.CurrentState = State::Empty;
+		record.Type = std::type_index(typeid(void));
+
+		// Advance generation before recycling.
+		if (record.Generation ==
+			std::numeric_limits<std::uint32_t>::max())
+		{
+			record.Generation = 1;
+		}
+		else
+		{
+			++record.Generation;
+		}
+
+		record.AssetHandle = {
+			handle.Slot,
+			record.Generation,
+		};
+
+		Shared->FreeSlots.push_back(handle.Slot);
+
+		return true;
+	}
+
+	// =========================================================
+	// PurgeUnused
+	// =========================================================
+
+	std::size_t PurgeUnused()
+	{
+		std::vector<Handle> handles;
+
+		{
+			std::lock_guard lock(Shared->Mutex);
+
+			handles.reserve(Shared->Assets.size());
+
+			for (auto const& [key, handle] : Shared->Assets)
+			{
+				handles.push_back(handle);
+			}
+		}
+
+		std::size_t removed = 0;
+
+		for (Handle handle : handles)
+		{
+			if (Evict(handle))
+				++removed;
+		}
+
+		return removed;
+	}
+
+	// =========================================================
+	// Shutdown
+	// =========================================================
+
+	void Shutdown()
+	{
+		{
+			std::lock_guard lock(Shared->Mutex);
+
+			if (Shared->ShutdownRequested)
+				return;
+
+			Shared->ShutdownRequested = true;
+
+			for (Record& record : Shared->Records)
+			{
+				if (record.CurrentState == State::Loading)
+				{
+					record.CurrentState = State::Failed;
+					record.Error =
+						"Asset manager is shutting down";
+				}
+
+				if (record.References == 0)
+				{
+					record.Data.reset();
+				}
+			}
+		}
+
+		Shared->Condition.notify_all();
+	}
+
+	// =========================================================
+	// Test Asset
+	// =========================================================
+
+	struct ShapeSet
+	{
+		int FrameCount = 0;
+	};
+
+	// =========================================================
+	// Test
+	// =========================================================
+
+	static int Test()
+	{
+		AssetManager manager;
+
+		std::atomic<int> loadCount = 0;
+
+		Loader loader = [&](Key const& key)
+			{
+				++loadCount;
+
+				auto shape = std::make_shared<ShapeSet>();
+
+				shape->FrameCount =
+					key.Name == "GDI.SHP" ? 12 : 1;
+
+				return std::static_pointer_cast<void>(shape);
+			};
+
+		Key key {
+			Kind::Shape,
+			0,          // THEATER_TEMPERATE
+			0,          // Normal variant
+			"GDI.SHP",
+		};
+
+		// -----------------------------------------------------
+		// First acquisition
+		// -----------------------------------------------------
+
+		auto first = manager.Load<ShapeSet>(key, loader);
+
+		// -----------------------------------------------------
+		// Second acquisition
+		// -----------------------------------------------------
+
+		auto second = manager.Load<ShapeSet>(key, loader);
+
+		auto* firstLease =
+			std::get_if<Lease<ShapeSet>>(&first);
+
+		auto* secondLease =
+			std::get_if<Lease<ShapeSet>>(&second);
+
+		if (!firstLease || !secondLease)
+		{
+			std::cerr << "Asset loading failed.\n";
+
+			if (auto error = std::get_if<std::string>(&first))
+				std::cerr << "First: " << *error << '\n';
+
+			if (auto error = std::get_if<std::string>(&second))
+				std::cerr << "Second: " << *error << '\n';
+
+			return 1;
+		}
+
+		// -----------------------------------------------------
+		// Verify
+		// -----------------------------------------------------
+
+		std::cout << "Load count: "
+			<< loadCount.load() << '\n';
+
+		std::cout << "Frame count: "
+			<< firstLease->Data->FrameCount << '\n';
+
+		std::cout << "Same pointer: "
+			<< std::boolalpha
+			<< (firstLease->Data.get() ==
+				secondLease->Data.get())
+			<< '\n';
+
+		std::cout << "Same handle: "
+			<< (firstLease->Asset ==
+				secondLease->Asset)
+			<< '\n';
+
+		std::cout << "Is loaded: "
+			<< manager.IsLoaded(firstLease->Asset)
+			<< '\n';
+
+		// -----------------------------------------------------
+		// Eviction should fail while leases exist.
+		// -----------------------------------------------------
+
+		std::cout << "Evict while leased: "
+			<< manager.Evict(firstLease->Asset)
+			<< '\n';
+
+		// Release both leases.
+		firstLease->Data.reset();
+		secondLease->Data.reset();
+
+		std::cout << "Evict after release: "
+			<< manager.Evict(firstLease->Asset)
+			<< '\n';
+
+		return 0;
+	}
+};
+//
+
 void Phobos::ExeRun()
 {
 	Phobos::Otamaa::ExeTerminated = false;

@@ -84,6 +84,13 @@ public:
 			Y = value;
 	}
 
+	void SetSpeed(double speed)
+	{
+		this->SetXIfZeroXYZ();
+		const double k = speed / this->Length();
+		this->operator*=(k);
+	}
+
 	//Func_5B2A30
 	void SetPitch (DirStruct* pFixed) {  
 		// Horizontal magnitude of XY plane

@@ -19,6 +19,7 @@
 #include <RadarEventClass.h>
 #include <Ion.h>		
 enum class BouncePhaseResult { ContinueVanilla, KeepFlying, ForceDetonate };
+enum class ImpactType : int { None, Normal, Edge };
 
 // missile_maths @ 0x5B20F0
 //
@@ -239,6 +240,19 @@ int __fastcall missile_maths(
 
 #define CXYZ(c) (c).X, (c).Y, (c).Z
 
+// ============================================================================
+//  FakeBulletClass::_AI  -- split into assessable lambdas
+//
+//  Flow:
+//     1. Trajectory pre-pass          (Phobos only)
+//     2. Common prelude               (intercept, owner, laser trails, anims)
+//     3. Motion step                  Homing | Vertical | Ballistic
+//        + CollisionChecks            (Vertical and Ballistic only)
+//     4. Detonate / ResolveImpact     (shared tail)
+//
+//  Steps never resolve the impact themselves. They only mutate StepState.
+//  The dispatcher at the bottom decides what happens next.
+// ============================================================================
 void FakeBulletClass::_AI()
 {
 	this->ObjectClass::Update();
@@ -249,14 +263,47 @@ void FakeBulletClass::_AI()
 	auto pExt = this->_GetExtData();
 	auto pTypeExt = this->_GetTypeExtData();
 
-	// ------------------------------------------------------------------------
+	// ========================================================================
+	//  Local types
+	// ========================================================================
+	enum class MotionKind { Homing, Vertical, Ballistic };
+
+	struct StepState
+	{
+		CoordStruct coord;
+		VelocityClass vel;                       // working velocity (ballistic / collision)
+		ImpactType impact = ImpactType::None;
+		const char* tag = "none";                // debug: who produced the final state
+		bool forced = false;
+		bool collided = false;                   // target-cell / footprint hit
+		bool detonateNow = false;                // trajectory asked for Detonate, skip ResolveImpact
+		bool finished = false;                   // bullet already handled, stop the update
+	};
+
+	struct BallisticContact
+	{
+		int groundZ = 0;
+		int groundBias = 0;
+		bool fellThrough = false;
+		bool risenThrough = false;
+		bool hitBuilding = false;
+		bool belowGround = false;
+
+		bool HasContact() const
+		{
+			return belowGround || fellThrough || risenThrough || hitBuilding;
+		}
+	};
+
+	// ========================================================================
 	//  Debug helper: dump every coordinate flavour of the current target
-	// ------------------------------------------------------------------------
-	auto DumpTarget = [this](const char* tag)
+	//  NOTE: add it to the capture list of any lambda that calls it.
+	// ========================================================================
+	[[maybe_unused]] auto DebugLogTargetCoords = [this](const char* tag)
 		{
 			if (!this->Target)
 			{
-				Debug::LogInfo("[B{:X} f{}]  {} target=null TargetCoords=({},{},{})", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame() , tag, CXYZ(this->TargetCoords));
+				Debug::LogInfo("[B{:X} f{}]  {} target=null TargetCoords=({},{},{})", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(), tag, CXYZ(this->TargetCoords));
 				return;
 			}
 
@@ -273,42 +320,26 @@ void FakeBulletClass::_AI()
 				CXYZ(this->TargetCoords), CXYZ(getCoords), CXYZ(center), CXYZ(moving));
 		};
 
-	auto OnEarlyTrajectoryUpdate = [this, pExt]()
+	// ========================================================================
+	//  Small shared helper
+	// ========================================================================
+	auto FlagImpact = [](StepState& s)
 		{
-			bool detonate = false;
-
-			if (pExt->Trajectory)
-			{
-				detonate = pExt->Trajectory->OnAI();
-			}
-
-			return detonate && !this->SpawnNextAnim;
+			s.impact = ImpactType::Normal;
+			s.forced = true;
 		};
 
-	// ========================================================================
-	//  Detonation tail  (0x467E53)
-	// ========================================================================
-	auto ApplyNukeWarhead = [this, pExt, DumpTarget](const char* tag, bool destroy, const CoordStruct& coord)
+	// ########################################################################
+	//  TAIL
+	// ########################################################################
+
+	// ------------------------------------------------------------------------
+	//  Detonate parts
+	// ------------------------------------------------------------------------
+
+	// Hook 0x467E59 — NukeBall
+	auto ApplyNukeBall = [this, pExt]()
 		{
-			//Debug::LogInfo("[B{:X} f{}]  DETONATE via={} destroy={} working=({},{},{}) Location=({},{},{}) height={} speed={:.2f} distTraveled={:.2f} range={}",
-			//	reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(),
-			//	tag, destroy, CXYZ(coord), CXYZ(this->Location), this->GetHeight(),
-			//	this->Velocity.Length(), pExt->DistanceTraveled, this->Range);
-			//DumpTarget("DETONATE target");
-
-			//if (this->Target)
-			//{
-				//const CoordStruct center = this->Target->GetCenterCoords();
-				//Debug::LogInfo("[B{:X} f{}]  DETONATE miss: Location->Center={:.1f} working->Center={:.1f}",
-				//	reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(),
-				//	this->Location.DistanceFrom(center), coord.DistanceFrom(center));
-			//}
-
-			// Hook 0x467E53 — PreDetonation_Trajectories
-			if (auto& pTraj = pExt->Trajectory)
-				pTraj->OnAIPreDetonate();
-
-			// Hook 0x467E59 — NukeBall
 			auto pWarheadExt = WarheadTypeExtContainer::Instance.Find(this->WH);
 			bool allowFlash = true;
 
@@ -332,302 +363,383 @@ void FakeBulletClass::_AI()
 			}
 
 			const auto duration = pWarheadExt->NukeFlashDuration.Get();
-			if (allowFlash && duration > 0)
-			{
-				NukeFlash::Status = NukeFlashStatus::FadeIn;
-				ScenarioClass::Instance->AmbientTimer.Start(1);
+			if (!allowFlash || duration <= 0)
+				return;
 
-				NukeFlash::StartTime = Unsorted::CurrentFrame.get();
-				NukeFlash::Duration = duration;
+			NukeFlash::Status = NukeFlashStatus::FadeIn;
+			ScenarioClass::Instance->AmbientTimer.Start(1);
 
-				SWTypeExtData::ChangeLighting(pExt->NukeSW ? pExt->NukeSW : nullptr);
-				MapClass::Instance->RedrawSidebar(1);
-			}
+			NukeFlash::StartTime = Unsorted::CurrentFrame.get();
+			NukeFlash::Duration = duration;
 
-			if (auto pPreImpact = pWarheadExt->PreImpactAnim.Get())
-			{
-				//Debug::LogInfo("[B{:X} f{}]  DETONATE PreImpactAnim present -> bullet will park at Location=({},{},{})",
-				//	reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(),
-				//	CXYZ(this->Location));
+			SWTypeExtData::ChangeLighting(pExt->NukeSW ? pExt->NukeSW : nullptr);
+			MapClass::Instance->RedrawSidebar(1);
+		};
 
-				CoordStruct anim_coord = this->Location;
-				int zadjust = -15;
+	// true => bullet is parked on the PreImpact anim, explode later
+	auto TryParkOnPreImpactAnim = [this, pExt](const CoordStruct& coord) -> bool
+		{
+			auto pWarheadExt = WarheadTypeExtContainer::Instance.Find(this->WH);
+			auto pPreImpact = pWarheadExt->PreImpactAnim.Get();
 
-				AnimClass* pNewAnim = GameCreate<AnimClass>(
-					pPreImpact, &anim_coord,
-					/*timedelay*/ 0, /*loop*/ 1,
-					/*animflags*/ AnimFlag::AnimFlag_2000
-								| AnimFlag::AnimFlag_400
-								| AnimFlag::AnimFlag_200,
-					/*zadjust*/ zadjust, /*reverse*/ 0);
+			if (!pPreImpact)
+				return false;
 
-				if (pNewAnim)
-				{
-					AnimExtData::SetAnimOwnerHouseKind(pNewAnim, pExt->Owner, nullptr, false);
-					this->NextAnim = pNewAnim;
-					this->SpawnNextAnim = true;
-					PointerExpiredNotification::NotifyInvalidAnim->Array.push_back(this);
-					this->LastMapCoords = CellClass::Coord2Cell(coord);
-					return;
-				}
-				// Fall through to normal explode if anim creation failed
-			}
+			//Debug::LogInfo("[B{:X} f{}]  DETONATE PreImpactAnim present -> bullet will park at Location=({},{},{})",
+			//	reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(),
+			//	CXYZ(this->Location));
 
-			this->Explode(destroy);
+			CoordStruct animCoord = this->Location;
+			int zadjust = -15;
+
+			AnimClass* pNewAnim = GameCreate<AnimClass>(
+				pPreImpact, &animCoord,
+				/*timedelay*/ 0, /*loop*/ 1,
+				/*animflags*/ AnimFlag::AnimFlag_2000
+							| AnimFlag::AnimFlag_400
+							| AnimFlag::AnimFlag_200,
+				/*zadjust*/ zadjust, /*reverse*/ 0);
+
+			// anim creation failed -> fall through to normal explode
+			if (!pNewAnim)
+				return false;
+
+			AnimExtData::SetAnimOwnerHouseKind(pNewAnim, pExt->Owner, nullptr, false);
+			this->NextAnim = pNewAnim;
+			this->SpawnNextAnim = true;
+			PointerExpiredNotification::NotifyInvalidAnim->Array.push_back(this);
+			this->LastMapCoords = CellClass::Coord2Cell(coord);
+			return true;
+		};
+
+	// ------------------------------------------------------------------------
+	//  Detonate  (0x467E53)  ==  Bullet_Explodes(forced); Delete_Me();
+	// ------------------------------------------------------------------------
+	auto Detonate = [this, pExt, ApplyNukeBall, TryParkOnPreImpactAnim]
+	([[maybe_unused]] const char* tag, bool forced, const CoordStruct& coord)
+		{
+			//Debug::LogInfo("[B{:X} f{}]  DETONATE via={} forced={} coord=({},{},{}) Location=({},{},{}) height={} speed={:.2f} distTraveled={:.2f} range={}",
+			//	reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(),
+			//	tag, forced, CXYZ(coord), CXYZ(this->Location), this->GetHeight(),
+			//	this->Velocity.Length(), pExt->DistanceTraveled, this->Range);
+			//DebugLogTargetCoords("DETONATE target");
+
+			// Hook 0x467E53 — PreDetonation_Trajectories
+			if (auto& pTraj = pExt->Trajectory)
+				pTraj->OnAIPreDetonate();
+
+			ApplyNukeBall();
+
+			if (TryParkOnPreImpactAnim(coord))
+				return;
+
+			this->Explode(forced);
 			this->UnInit();
 			this->LastMapCoords = CellClass::Coord2Cell(coord);
 		};
 
-	// ========================================================================
-	//  Shared tail  (0x467B7A .. 0x467FBA)
-	// ========================================================================
-	auto MarkAndContinue = [this, pExt, ApplyNukeWarhead, DumpTarget]
-	(const char* tag, CoordStruct& coord, bool& destroy, int& markType, bool& snapToTarget)
+	// ------------------------------------------------------------------------
+	//  ResolveImpact parts
+	// ------------------------------------------------------------------------
+
+	// Hook 0x467B94 — Ranged (distance / range budget)
+	auto ApplyRangedLimit = [this, pExt](StepState& s)
 		{
-			//Debug::LogInfo("[B{:X} f{}]  TAIL enter tag={} coord=({},{},{}) Location=({},{},{}) destroy={} markType={} snapTo={}",
-			//	reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(),
-			//	tag, CXYZ(coord), CXYZ(this->Location), destroy, markType, snapToTarget);
-
-			if (markType == 2)
-			{
-				//Debug::LogInfo("[B{:X} f{}]  TAIL markType==2 -> silent UnInit (left map)", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame());
-				this->Mark(MarkType::Change);
-				this->UnInit();
-				this->LastMapCoords = CellClass::Coord2Cell(coord);
+			if (!this->Type->Ranged)
 				return;
-			}
 
-			this->Mark(MarkType::Change);
+			CoordStruct crdOld = this->GetCoords();
 
-			// Hook 0x467B94 — Ranged + Firestorm
-			if (this->Type->Ranged)
+			int maxRange = this->Range;
+			bool useAresBehavior = true;
+
+			if (this->WeaponType)
 			{
-				CoordStruct crdOld = this->GetCoords();
+				auto pWeaponExt = WeaponTypeExtContainer::Instance.Find(this->WeaponType);
 
-				int maxRange = this->Range;
-				bool useAresBehavior = true;
+				useAresBehavior = pWeaponExt->ProjectileRange_UseAresBehaviour;
 
-				if (this->WeaponType)
+				if (!useAresBehavior && maxRange > 0 && this->Owner &&
+					pWeaponExt->ProjectileRange_ApplyModifiers
+					.Get(FakeRulesClass::Instance->ProjectileRange_ApplyModifiers))
 				{
-					auto pWeaponExt = WeaponTypeExtContainer::Instance.Find(this->WeaponType);
-
-					useAresBehavior = pWeaponExt->ProjectileRange_UseAresBehaviour;
-
-					if (!useAresBehavior && maxRange > 0 && this->Owner &&
-						pWeaponExt->ProjectileRange_ApplyModifiers
-						.Get(FakeRulesClass::Instance->ProjectileRange_ApplyModifiers))
-					{
-						maxRange = WeaponTypeExtData::GetRangeWithModifiers(this->WeaponType, this->Owner, maxRange);
-					}
+					maxRange = WeaponTypeExtData::GetRangeWithModifiers(this->WeaponType, this->Owner, maxRange);
 				}
-
-				auto distance = coord.DistanceFrom(crdOld);
-				const bool destroyBefore = destroy;
-
-				if (!useAresBehavior)
-				{
-					pExt->DistanceTraveled += distance;
-					destroy |= pExt->DistanceTraveled >= (double)maxRange;
-				}
-				else
-				{
-					this->Range -= static_cast<int>(distance);
-					if (this->Range <= 0)
-						destroy = true;
-				}
-
-				//Debug::LogInfo("[B{:X} f{}]  TAIL ranged: aresMode={} maxRange={} step={:.2f} distTraveled={:.2f} Range={} destroy {}->{}",
-				//	reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(),
-				//	useAresBehavior, maxRange, distance, pExt->DistanceTraveled, this->Range, destroyBefore, destroy);
 			}
 
-			this->SetLocation(coord);
+			auto distance = s.coord.DistanceFrom(crdOld);
+			[[maybe_unused]] const bool forcedBefore = s.forced;
 
-			if (HouseExtContainer::Instance.IsAnyFirestormActive && !this->Type->IgnoresFirestorm)
+			if (!useAresBehavior)
 			{
-				auto pCell = MapClass::Instance->GetCellAt(coord);
-
-				if (auto pBld = pCell->GetBuilding())
-				{
-					HouseClass* pOwner = this->Owner
-						? this->Owner->Owner
-						: pExt->Owner;
-
-					if (WarheadTypeExtContainer::Instance
-						.Find(FakeRulesClass::Instance()->FirestormWarhead.Get(
-							RulesClass::Instance->C4Warhead))
-						->CanAffectHouse(pBld->Owner, pOwner))
-					{
-						pOwner = nullptr;
-					}
-
-					if (BuildingExtData::IsActiveFirestormWall(pBld, pOwner))
-					{
-						//Debug::LogInfo("[B{:X} f{}]  TAIL firestorm wall hit -> removed", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame());
-						BuildingExtData::ImmolateVictim(pBld, this, false);
-						BulletExtData::HandleBulletRemove(this,
-							ScenarioClass::Instance->Random.RandomBool(), true);
-
-						this->LastMapCoords = CellClass::Coord2Cell(coord);
-						return;
-					}
-				}
+				pExt->DistanceTraveled += distance;
+				s.forced |= pExt->DistanceTraveled >= (double)maxRange;
+			}
+			else
+			{
+				this->Range -= static_cast<int>(distance);
+				if (this->Range <= 0)
+					s.forced = true;
 			}
 
-			bool ObstacleHandled = false;
+			//Debug::LogInfo("[B{:X} f{}]  TAIL ranged: aresMode={} maxRange={} step={:.2f} distTraveled={:.2f} Range={} forced {}->{}",
+			//	reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(),
+			//	useAresBehavior, maxRange, distance, pExt->DistanceTraveled, this->Range, forcedBefore, s.forced);
+		};
+
+	// Hook 0x467B94 — Firestorm. true => bullet removed, stop the update
+	auto HitsFirestormWall = [this, pExt](StepState& s) -> bool
+		{
+			if (!HouseExtContainer::Instance.IsAnyFirestormActive || this->Type->IgnoresFirestorm)
+				return false;
+
+			auto pBld = MapClass::Instance->GetCellAt(s.coord)->GetBuilding();
+			if (!pBld)
+				return false;
+
+			HouseClass* pOwner = this->Owner
+				? this->Owner->Owner
+				: pExt->Owner;
+
+			if (WarheadTypeExtContainer::Instance
+				.Find(FakeRulesClass::Instance()->FirestormWarhead.Get(
+					RulesClass::Instance->C4Warhead))
+				->CanAffectHouse(pBld->Owner, pOwner))
+			{
+				pOwner = nullptr;
+			}
+
+			if (!BuildingExtData::IsActiveFirestormWall(pBld, pOwner))
+				return false;
+
+			//Debug::LogInfo("[B{:X} f{}]  TAIL firestorm wall hit -> removed", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame());
+			BuildingExtData::ImmolateVictim(pBld, this, false);
+			BulletExtData::HandleBulletRemove(this,
+				ScenarioClass::Instance->Random.RandomBool(), true);
+
+			this->LastMapCoords = CellClass::Coord2Cell(s.coord);
+			return true;
+		};
+
+	// decomp: if (!forced) { forced = Is_Forced_To_Explode(cur); } if (forced && height < 0) height = 0;
+	auto ApplyForcedExplosionCheck = [this, pExt](StepState& s)
+		{
+			bool obstacleHandled = false;
 
 			if (auto& pTraj = pExt->Trajectory)
 			{
 				if (pTraj->OnHandleObstacleCheck())
-					ObstacleHandled = true;
+					obstacleHandled = true;
 			}
 
-			if (!ObstacleHandled)
+			if (obstacleHandled)
+				return;
+
+			if (!s.forced)
 			{
-				if (!destroy)
-				{
-					CoordStruct probe = this->Location;
-					destroy = this->IsForceToExplode(probe);
-					//Debug::LogInfo("[B{:X} f{}]  TAIL IsForceToExplode -> {} probe=({},{},{}) Location=({},{},{})",
-					//	reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(),
-					//	destroy, CXYZ(probe), CXYZ(this->Location));
-					this->SetLocation(probe);
-				}
-
-				if (destroy && this->GetHeight() < 0)
-				{
-					//Debug::LogInfo("[B{:X} f{}]  TAIL height<0 -> SetHeight(0)", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame());
-					this->SetHeight(0);
-				}
+				CoordStruct probe = this->Location;
+				s.forced = this->IsForceToExplode(probe);
+				//Debug::LogInfo("[B{:X} f{}]  TAIL IsForceToExplode -> {} probe=({},{},{}) Location=({},{},{})",
+				//	reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(),
+				//	s.forced, CXYZ(probe), CXYZ(this->Location));
+				this->SetLocation(probe);
 			}
 
-			// Hook 0x467C2E — FuseCheck / Hook 0x467C1C — UnknownTimer
-			Fuse fuse_result = Fuse::DontIgnite;
+			if (s.forced && this->GetHeight() < 0)
+			{
+				//Debug::LogInfo("[B{:X} f{}]  TAIL height<0 -> SetHeight(0)", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame());
+				this->SetHeight(0);
+			}
+		};
 
+	// Hook 0x467C2E — FuseCheck / Hook 0x467C1C — UnknownTimer
+	auto ComputeFuse = [this, pExt](StepState& s) -> Fuse
+		{
 			const bool fuseRan = (!pExt->Trajectory || !pExt->Trajectory->ShouldSkipRangedCheck())
 				&& (this->Type->ROT > 0 || this->Type->Ranged || this->Type->Inviso);
 
+			Fuse fuse = Fuse::DontIgnite;
+
 			if (fuseRan)
 			{
-				if (this->Target)
-				{
-					//Debug::LogInfo("[B{:X} f{}]  FUSE pre: coord->Center={:.1f} coord->GetCoords={:.1f} Arm={} ",
-					//	reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(),
-					//	coord.DistanceFrom(this->Target->GetCenterCoords()),
-					//	coord.DistanceFrom(this->Target->GetCoords()),
-					//	this->Type->Arm);
-				}
+				//if (this->Target)
+				//{
+				//	Debug::LogInfo("[B{:X} f{}]  FUSE pre: coord->Center={:.1f} coord->GetCoords={:.1f} Arm={} ",
+				//		reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(),
+				//		s.coord.DistanceFrom(this->Target->GetCenterCoords()),
+				//		s.coord.DistanceFrom(this->Target->GetCoords()),
+				//		this->Type->Arm);
+				//}
 
-				fuse_result = static_cast<Fuse>(
-					BulletExtData::FuseCheckup(this, &coord));
+				fuse = static_cast<Fuse>(BulletExtData::FuseCheckup(this, &s.coord));
 			}
 
 			//Debug::LogInfo("[B{:X} f{}]  FUSE ran={} result={} (0=DontIgnite 1=Ignite 2=DistFactor) coord=({},{},{})",
 			//	reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(),
-			//	fuseRan, static_cast<int>(fuse_result), CXYZ(coord));
+			//	fuseRan, static_cast<int>(fuse), CXYZ(s.coord));
 
 			if (this->Owner
 				&& this->Owner->GetTechnoType()->JumpJet
-				&& (fuse_result == Fuse::Ignite_DistaceFactor))
+				&& (fuse == Fuse::Ignite_DistaceFactor))
 			{
 				//Debug::LogInfo("[B{:X} f{}]  FUSE jumpjet override 2->1", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame());
-				fuse_result = Fuse::Ignite;
+				fuse = Fuse::Ignite;
 			}
 
-			if (!destroy && (this->Type->Dropping || fuse_result == Fuse::DontIgnite))
+			return fuse;
+		};
+
+	// Hook 0x467CCA — TargetSnapChecks
+	auto SnapToTarget = [this, pExt](StepState& s, Fuse fuse)
+		{
+			if (!this->Target || !(fuse == Fuse::Ignite || s.collided))
+			{
+				//Debug::LogInfo("[B{:X} f{}]  SNAP skipped: Target={} fuse={} collided={}",
+				//	reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(),
+				//	this->Target != nullptr, static_cast<int>(fuse), s.collided);
+				return;
+			}
+
+			bool snapAllowed = !this->Type->Airburst;
+
+			if (this->Type->Inviso)
+			{
+				snapAllowed = !this->Type->Inaccurate;
+			}
+			else if (pExt->Trajectory)
+			{
+				snapAllowed = PhobosTrajectory::CanSnap(pExt->Trajectory);
+			}
+
+			//Debug::LogInfo("[B{:X} f{}]  SNAP check: snapAllowed={} Inaccurate={} Airburst={}",
+			//	reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(),
+			//	snapAllowed, this->Type->Inaccurate, this->Type->Airburst);
+
+			if (!snapAllowed || this->Type->Inaccurate)
+				return;
+
+			const CoordStruct targetCoord = this->Target->GetCenterCoords();
+			const CoordStruct delta {
+				s.coord.X - targetCoord.X,
+				s.coord.Y - targetCoord.Y,
+				(targetCoord.Z + s.coord.Z) / 2 - targetCoord.Z
+			};
+
+			const int dist = static_cast<int>(delta.Length());
+			const int distThreshold = s.collided ? (dist / 3) : dist;
+			const double speedMag = this->Velocity.Length();
+			const double snapRadius = (speedMag * 2.0 >= 128.0)
+				? speedMag * 2.0
+				: 128.0;
+
+			const bool doSnap = (fuse == Fuse::Ignite || distThreshold <= snapRadius);
+
+			//Debug::LogInfo("[B{:X} f{}]  SNAP calc: targetCoord(+Center)=({},{},{}) delta=({},{},{}) dist={} thr={} radius={:.1f} -> doSnap={}",
+			//	reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(),
+			//	CXYZ(targetCoord), CXYZ(delta), dist, distThreshold, snapRadius, doSnap);
+
+			if (!doSnap)
+				return;
+
+			CoordStruct center = this->Target->GetCoords();
+			//Debug::LogInfo("[B{:X} f{}]  SNAP applying SetLocation(GetCoords)=({},{},{}) (Location was ({},{},{}))",
+			//	reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(),
+			//	CXYZ(center), CXYZ(this->Location));
+			this->SetLocation(center);
+		};
+
+	// ------------------------------------------------------------------------
+	//  ResolveImpact  (0x467B7A .. 0x467FBA)  ==  switch (impact) { EDGE / NONE / NORMAL }
+	// ------------------------------------------------------------------------
+	auto ResolveImpact = [this, ApplyRangedLimit, HitsFirestormWall, ApplyForcedExplosionCheck,
+		ComputeFuse, SnapToTarget, Detonate](StepState& s)
+		{
+			//Debug::LogInfo("[B{:X} f{}]  TAIL enter tag={} coord=({},{},{}) Location=({},{},{}) forced={} impact={} collided={}",
+			//	reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(),
+			//	s.tag, CXYZ(s.coord), CXYZ(this->Location), s.forced, static_cast<int>(s.impact), s.collided);
+
+			this->Mark(MarkType::Change);
+
+			if (s.impact == ImpactType::Edge)
+			{
+				//Debug::LogInfo("[B{:X} f{}]  TAIL impact==Edge -> silent UnInit (left map)", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame());
+				this->UnInit();
+				this->LastMapCoords = CellClass::Coord2Cell(s.coord);
+				return;
+			}
+
+			ApplyRangedLimit(s);
+
+			this->SetLocation(s.coord);
+
+			if (HitsFirestormWall(s))
+				return;
+
+			ApplyForcedExplosionCheck(s);
+
+			const Fuse fuse = ComputeFuse(s);
+
+			if (!s.forced && (this->Type->Dropping || fuse == Fuse::DontIgnite))
 			{
 				//Debug::LogInfo("[B{:X} f{}]  END: still flying (Dropping={} fuse={}) coord=({},{},{})",
 				//	reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(),
-				//	this->Type->Dropping, static_cast<int>(fuse_result), CXYZ(coord));
+				//	this->Type->Dropping, static_cast<int>(fuse), CXYZ(s.coord));
 
 				if (!this->Type->Inviso && this->Type->Degenerates && this->Health > 5)
 					--this->Health;
 
-				this->LastMapCoords = CellClass::Coord2Cell(coord);
+				this->LastMapCoords = CellClass::Coord2Cell(s.coord);
 				return;
 			}
 
-			//Debug::LogInfo("[B{:X} f{}]  TAIL proceeding to detonation: destroy={} fuse={} snapTo={}",
+			//Debug::LogInfo("[B{:X} f{}]  TAIL proceeding to detonation: forced={} fuse={} collided={}",
 			//	reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(),
-			//	destroy, static_cast<int>(fuse_result), snapToTarget);
+			//	s.forced, static_cast<int>(fuse), s.collided);
 
-			// Hook 0x467CCA — TargetSnapChecks
-			if (this->Target && (fuse_result == Fuse::Ignite || snapToTarget))
-			{
-				bool snap_allowed = !this->Type->Airburst;
-
-				if (this->Type->Inviso)
-				{
-					snap_allowed = !this->Type->Inaccurate;
-				}
-				else if (pExt->Trajectory)
-				{
-					snap_allowed = PhobosTrajectory::CanSnap(pExt->Trajectory);
-				}
-
-				//Debug::LogInfo("[B{:X} f{}]  SNAP check: snap_allowed={} Inaccurate={} Airburst={}",
-				//	reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(),
-				//	snap_allowed, this->Type->Inaccurate, this->Type->Airburst);
-
-				if (snap_allowed && !this->Type->Inaccurate)
-				{
-					const CoordStruct target_coord = this->Target->GetCenterCoords();
-					const CoordStruct delta {
-						coord.X - target_coord.X,
-						coord.Y - target_coord.Y,
-						(target_coord.Z + coord.Z) / 2 - target_coord.Z
-					};
-
-					const int dist = static_cast<int>(delta.Length());
-					const int dist_threshold = snapToTarget ? (dist / 3) : dist;
-					const double speed_mag = this->Velocity.Length();
-					const double snap_radius = (speed_mag * 2.0 >= 128.0)
-						? speed_mag * 2.0
-						: 128.0;
-
-					const bool doSnap = (fuse_result == Fuse::Ignite || dist_threshold <= snap_radius);
-
-					//Debug::LogInfo("[B{:X} f{}]  SNAP calc: distTarget(+Center)=({},{},{}) delta=({},{},{}) dist={} thr={} radius={:.1f} -> doSnap={}",
-						//reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(),
-					//	CXYZ(target_coord), CXYZ(delta), dist, dist_threshold, snap_radius, doSnap);
-
-					if (doSnap)
-					{
-						CoordStruct center = this->Target->GetCoords();
-						//Debug::LogInfo("[B{:X} f{}]  SNAP applying SetLocation(GetCoords)=({},{},{}) (Location was ({},{},{}))",
-						//	reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(),
-						//	CXYZ(center), CXYZ(this->Location));
-						this->SetLocation(center);
-					}
-				}
-			}
-			else
-			{
-				//Debug::LogInfo("[B{:X} f{}]  SNAP skipped: Target={} fuse={} snapTo={}",
-				//	reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(),
-				//	this->Target != nullptr, static_cast<int>(fuse_result), snapToTarget);
-			}
+			SnapToTarget(s, fuse);
 
 			//Debug::LogInfo("[B{:X} f{}]  TAIL final Location=({},{},{})", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(), CXYZ(this->Location));
-			ApplyNukeWarhead(tag, destroy, coord);
+			Detonate(s.tag, s.forced, s.coord);
 		};
 
-	if (!OnEarlyTrajectoryUpdate())
-	{
-		// Targeted -> Locked status promotion (intercept book-keeping)
-		if (pExt->InterceptedStatus & InterceptedStatus::Targeted)
-		{
-			if (auto pTargetBullet = cast_to<BulletClass*>(this->Target))
-			{
-				auto pTgtTypeExt = BulletTypeExtContainer::Instance.Find(pTargetBullet->Type);
-				auto pTgtExt = BulletExtContainer::Instance.Find(pTargetBullet);
-				if (!pTgtTypeExt->Armor.isset())
-					pTgtExt->InterceptedStatus |= InterceptedStatus::Locked;
-			}
-		}
+	// ########################################################################
+	//  PRE-PASS (Phobos)
+	// ########################################################################
 
-		if (pExt->InterceptedStatus & InterceptedStatus::Intercepted)
+	// true => skip vanilla flight, detonate now
+	auto TrajectoryRequestsDetonation = [this, pExt]()
 		{
+			bool detonate = false;
+
+			if (pExt->Trajectory)
+			{
+				detonate = pExt->Trajectory->OnAI();
+			}
+
+			return detonate && !this->SpawnNextAnim;
+		};
+
+	// ########################################################################
+	//  COMMON PRELUDE
+	// ########################################################################
+
+	// Targeted -> Locked promotion + interception. true => bullet removed
+	auto UpdateInterceptState = [this, pExt]() -> bool
+		{
+			if (pExt->InterceptedStatus & InterceptedStatus::Targeted)
+			{
+				if (auto pTargetBullet = cast_to<BulletClass*>(this->Target))
+				{
+					auto pTgtTypeExt = BulletTypeExtContainer::Instance.Find(pTargetBullet->Type);
+					auto pTgtExt = BulletExtContainer::Instance.Find(pTargetBullet);
+					if (!pTgtTypeExt->Armor.isset())
+						pTgtExt->InterceptedStatus |= InterceptedStatus::Locked;
+				}
+			}
+
+			if (!(pExt->InterceptedStatus & InterceptedStatus::Intercepted))
+				return false;
+
 			if (auto pTargetBullet = cast_to<BulletClass*>(this->Target))
 				BulletExtContainer::Instance.Find(pTargetBullet)->InterceptedStatus
 				&= ~InterceptedStatus::Locked;
@@ -635,12 +747,17 @@ void FakeBulletClass::_AI()
 			if (BulletExtData::HandleBulletRemove(this, pExt->DetonateOnInterception, true))
 			{
 				//Debug::LogInfo("[B{:X} f{}]  END: removed by interception", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame());
-				return;
+				return true;
 			}
-		}
 
-		if (this->HasParachute)
+			return false;
+		};
+
+	auto UpdateParachuteFallRate = [this, pExt, pTypeExt]()
 		{
+			if (!this->HasParachute)
+				return;
+
 			int fallRate = pExt->ParabombFallRate - pTypeExt->Parachuted_FallRate;
 			int maxFallRate = pTypeExt->Parachuted_MaxFallRate.Get(RulesClass::Instance->ParachuteMaxFallRate);
 
@@ -649,29 +766,35 @@ void FakeBulletClass::_AI()
 
 			pExt->ParabombFallRate = fallRate;
 			this->FallRate = fallRate;
-		}
+		};
 
-		// Hook 0x466705 — BulletClass_AI
-		auto pBulletCurOwner = this->GetOwningHouse();
-		bool ownerChanged = false;
-
-		if (this->Owner && pBulletCurOwner && pBulletCurOwner != pExt->Owner)
+	// Hook 0x466705 — BulletClass_AI. returns ownerChanged
+	auto UpdateOwnerAndBright = [this, pExt]() -> bool
 		{
-			ownerChanged = true;
-			pExt->Owner = pBulletCurOwner;
-		}
+			auto pBulletCurOwner = this->GetOwningHouse();
+			bool ownerChanged = false;
 
-		if (this->WeaponType && this->WH)
-		{
-			if (!pExt->BrightCheckDone)
+			if (this->Owner && pBulletCurOwner && pBulletCurOwner != pExt->Owner)
+			{
+				ownerChanged = true;
+				pExt->Owner = pBulletCurOwner;
+			}
+
+			if (this->WeaponType && this->WH && !pExt->BrightCheckDone)
 			{
 				this->Bright = this->WeaponType->Bright || this->WH->Bright;
 				pExt->BrightCheckDone = true;
 			}
-		}
 
-		if (pTypeExt->PreExplodeRange.isset())
+			return ownerChanged;
+		};
+
+	// true => bullet removed
+	auto PreExplodeRangeRemovesBullet = [this, pTypeExt]() -> bool
 		{
+			if (!pTypeExt->PreExplodeRange.isset())
+				return false;
+
 			const auto thisCoord = this->GetCoords();
 			const auto targetCoord = this->GetBulletTargetCoords();
 
@@ -679,47 +802,49 @@ void FakeBulletClass::_AI()
 			//	pTypeExt->PreExplodeRange.Fetch() * 256);
 
 			if (Math::abs(thisCoord.DistanceFrom(targetCoord))
-				<= pTypeExt->PreExplodeRange.Fetch() * 256)
-			{
-				if (BulletExtData::HandleBulletRemove(this, true, true))
-				{
-					//Debug::LogInfo("[B{:X} f{}]  END: PreExplodeRange removal", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame());
-					return;
-				}
-			}
-		}
+			> pTypeExt->PreExplodeRange.Fetch() * 256)
+				return false;
 
-		// Non-trajectory LaserTrails path
+			if (!BulletExtData::HandleBulletRemove(this, true, true))
+				return false;
+
+			//Debug::LogInfo("[B{:X} f{}]  END: PreExplodeRange removal", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame());
+			return true;
+		};
+
+	// Non-trajectory LaserTrails path
+	auto UpdateLaserTrails = [this, pExt](bool ownerChanged)
 		{
-			if (!pExt->LaserTrails.empty())
+			if (pExt->LaserTrails.empty())
+				return;
+
+			const CoordStruct& location = this->Location;
+			const VelocityClass& velocity = this->Velocity;
+
+			CoordStruct drawnCoords {
+				static_cast<int>(location.X + velocity.X),
+				static_cast<int>(location.Y + velocity.Y),
+				static_cast<int>(location.Z + velocity.Z)
+			};
+
+			for (auto& trail : pExt->LaserTrails)
 			{
-				const CoordStruct& location = this->Location;
-				const VelocityClass& velocity = this->Velocity;
+				if (!trail->LastLocation.isset())
+					trail->LastLocation = location;
 
-				CoordStruct drawnCoords {
-					static_cast<int>(location.X + velocity.X),
-					static_cast<int>(location.Y + velocity.Y),
-					static_cast<int>(location.Z + velocity.Z)
-				};
+				if (trail->Type->IsHouseColor.Get() && ownerChanged && pExt->Owner)
+					trail->CurrentColor = pExt->Owner->LaserColor;
 
-				for (auto& trail : pExt->LaserTrails)
-				{
-					if (!trail->LastLocation.isset())
-						trail->LastLocation = location;
-
-					if (trail->Type->IsHouseColor.Get() && ownerChanged && pExt->Owner)
-						trail->CurrentColor = pExt->Owner->LaserColor;
-
-					trail->Update(drawnCoords);
-				}
+				trail->Update(drawnCoords);
 			}
-		}
+		};
 
-		bool destroyed = false;
-		bool snapToTarget = false;
-
-		if (this->SpawnNextAnim)
+	// decomp: if (SpawnNextAnim) { ... }  true => handled, stop the update
+	auto HandlePendingImpactAnim = [this]() -> bool
 		{
+			if (!this->SpawnNextAnim)
+				return false;
+
 			if (this->NextAnim)
 			{
 				auto pWHExt = WarheadTypeExtContainer::Instance.Find(this->WH);
@@ -731,7 +856,7 @@ void FakeBulletClass::_AI()
 					this->Target = MapClass::Instance->TryGetCellAt(coords);
 				}
 				//Debug::LogInfo("[B{:X} f{}]  END: parked on PreImpact anim, Location=({},{},{})", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(), CXYZ(this->Location));
-				return;  // bullet sleeps another tick
+				return true;  // bullet sleeps another tick
 			}
 
 			//Debug::LogInfo("[B{:X} f{}]  pending anim finished -> Explode(false) at Location=({},{},{})", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(), CXYZ(this->Location));
@@ -739,90 +864,65 @@ void FakeBulletClass::_AI()
 			this->SpawnNextAnim = false;
 			this->Explode(false);
 			this->UnInit();
-			return;
-		}
+			return true;
+		};
 
-		// ====================================================================
-		//  Normal flight
-		// ====================================================================
-		if (this->Type->Dropping && !this->IsFallingDown)
-			destroyed = true;
-
-		if (this->Type->AnimLow || this->Type->AnimHigh)
+	auto AdvanceFrameAnim = [this]()
 		{
-			const auto decreased = --this->AnimRateCounter;
+			if (!this->Type->AnimLow && !this->Type->AnimHigh)
+				return;
 
-			if (!decreased)
-			{
-				this->AnimRateCounter = this->Type->AnimRate;
-				if (++this->AnimFrame > this->Type->AnimHigh)
-					this->AnimFrame = this->Type->AnimLow;
-			}
-		}
+			if (--this->AnimRateCounter != 0)
+				return;
 
-		if (this->Type->Trailer)
+			this->AnimRateCounter = this->Type->AnimRate;
+			if (++this->AnimFrame > this->Type->AnimHigh)
+				this->AnimFrame = this->Type->AnimLow;
+		};
+
+	// Hook 0x466834 — BulletClass_AI_TrailerAnim
+	auto SpawnTrailerAnim = [this, pExt]()
 		{
-			// Hook 0x466834 — BulletClass_AI_TrailerAnim
+			if (!this->Type->Trailer)
+				return;
+
 			const int delay = this->Type->ScaledSpawnDelay ?
 				this->Type->ScaledSpawnDelay : this->Type->SpawnDelay;
 
-			if (delay > 0)
-			{
-				if ((Unsorted::CurrentFrame.get() % delay) == 0)
-				{
-					auto pAnim = GameCreate<AnimClass>(
-						this->Type->Trailer,
-						this->Location,
-						/*timedelay*/ 1,
-						/*loop*/ 1,
-						/*animflags*/ AnimFlag::AnimFlag_600,
-						/*zadjust*/ 0,
-						/*reverse*/ false);
-
-					AnimExtData::SetAnimOwnerHouseKind(
-						pAnim,
-						this->Owner ? this->Owner->GetOwningHouse()
-									  : (pExt->Owner ? pExt->Owner : nullptr),
-						this->Target ? this->Target->GetOwningHouse() : nullptr,
-						this->Owner,
-						false,
-						false);
-				}
-			}
-		}
-
-		CoordStruct _thisCoord = this->Location;
-		int markType = 0;
-
-		//Debug::LogInfo("[B{:X} f{}]  FRAME Location=({},{},{}) Vel=({:.3f},{:.3f},{:.3f}) |Vel|={:.2f} Speed={} height={} ROT={} Vertical={} Ranged={} Inviso={} Airburst={} VeryHigh={} Level={} CourseLock={} Dropping={}",
-		//	reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(),
-		//	CXYZ(this->Location), this->Velocity.X, this->Velocity.Y, this->Velocity.Z,
-		//	this->Velocity.Length(), this->Speed, this->GetHeight(),
-		//	this->Type->ROT, this->Type->Vertical, this->Type->Ranged, this->Type->Inviso,
-		//	this->Type->Airburst, this->Type->VeryHigh, this->Type->Level,
-		//	this->CourseLock, this->Type->Dropping);
-		//DumpTarget("FRAME");
-
-		// ====================================================================
-		//  Homing (ROT > 0)
-		// ====================================================================
-		if (this->Type->ROT > 0)
-		{
-			// Hook 0x4668BD — Inviso interceptors detonate immediately
-			if (this->Type->Inviso && this->_GetExtData()->InterceptorTechnoType)
-			{
-				//Debug::LogInfo("[B{:X} f{}]  END: inviso interceptor detonation", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame());
-				this->Explode(destroyed);
-				this->UnInit();
-				this->LastMapCoords = CellClass::Coord2Cell(_thisCoord);
+			if (delay <= 0 || (Unsorted::CurrentFrame.get() % delay) != 0)
 				return;
-			}
 
-			// ---------- (a) course-lock gate -------------------------------
-			double current_speed = this->Velocity.Length();
-			const double speed_target = static_cast<double>(this->Speed);
-			const bool lockBefore = this->CourseLock;
+			auto pAnim = GameCreate<AnimClass>(
+				this->Type->Trailer,
+				this->Location,
+				/*timedelay*/ 1,
+				/*loop*/ 1,
+				/*animflags*/ AnimFlag::AnimFlag_600,
+				/*zadjust*/ 0,
+				/*reverse*/ false);
 
+			AnimExtData::SetAnimOwnerHouseKind(
+				pAnim,
+				this->Owner ? this->Owner->GetOwningHouse()
+							  : (pExt->Owner ? pExt->Owner : nullptr),
+				this->Target ? this->Target->GetOwningHouse() : nullptr,
+				this->Owner,
+				false,
+				false);
+		};
+
+	// ########################################################################
+	//  MOTION: HOMING (ROT > 0)
+	// ########################################################################
+
+	// ---------- (a) course-lock gate + (b) acceleration + (c) speed adjust ----
+	auto UpdateCourseLockAndSpeed = [this]()
+		{
+			double currentSpeed = this->Velocity.Magnitude();
+			const double maxSpeed = static_cast<double>(this->Speed);
+			[[maybe_unused]] const bool lockBefore = this->CourseLock;
+
+			// (a)
 			if (this->Type->CourseLockDuration > 0)
 			{
 				if (this->CourseLockCounter < this->Type->CourseLockDuration)
@@ -830,8 +930,10 @@ void FakeBulletClass::_AI()
 					if (++this->CourseLockCounter >= this->Type->CourseLockDuration)
 						this->CourseLock = false;
 				}
-			}
-			else if (this->Speed >= 40 || speed_target <= current_speed + 0.5)
+			}//NOTE : vanilla are using integer directly with the maxSpeed,
+			//but the compiled result of the original code is using double,
+			//so we should use double here to avoid any potential issues.
+			else if (this->Speed >= 40 || maxSpeed <= currentSpeed + 0.5)
 			{
 				this->CourseLock = false;
 			}
@@ -839,71 +941,57 @@ void FakeBulletClass::_AI()
 			//Debug::LogInfo("[B{:X} f{}]  ROT(a) courseLock {}->{} lockDur={} lockCounter={}", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(),
 			//	lockBefore, this->CourseLock, this->Type->CourseLockDuration, this->CourseLockCounter);
 
-			// ---------- (b) acceleration value -----------------------------
-			int accel_value = this->Type->Acceleration;
+			// (b)
+			int acceleration = this->Type->Acceleration;
 			if (this->CourseLock && this->Type->CourseLockDuration == 0)
-				accel_value = (Unsorted::CurrentFrame() % 2 == 0) ? 1 : 0;
+				acceleration = (Unsorted::CurrentFrame() % 2 == 0) ? 1 : 0;
 
-			// ---------- (c) speed adjust + rescale -------------------------
-			auto RescaleVelocity = [this](double speed)
-				{
-					this->Velocity.SetXIfZeroXYZ();
-					const double k = speed / this->Velocity.Length();
-					this->Velocity *= k;
-				};
-
-			const double speedBefore = current_speed;
-
-			if (current_speed < speed_target)
+			// (c)
+			[[maybe_unused]] const double speedBefore = currentSpeed;
+			//NOTE : vanilla are using integer operation for speed,
+			// but we using double here , double check for potential issues.
+			if (currentSpeed < maxSpeed)
 			{
-				current_speed += accel_value;
-				if (current_speed >= speed_target)
-					current_speed = speed_target;
+				currentSpeed += acceleration;
+				if (currentSpeed >= maxSpeed)
+					currentSpeed = maxSpeed;
 
-				RescaleVelocity(current_speed);
+				this->Velocity.SetSpeed(currentSpeed);
 			}
-			else if (current_speed > speed_target)
+			else if (currentSpeed > maxSpeed)
 			{
-				current_speed -= static_cast<double>(accel_value / 2);
-				if (current_speed <= 0.0)
-					current_speed = 0.0;
+				currentSpeed -= static_cast<double>(acceleration / 2);
+				if (currentSpeed <= 0.0)
+					currentSpeed = 0.0;
 
-				RescaleVelocity(current_speed);
+				this->Velocity.SetSpeed(currentSpeed);
 			}
 
-			//Debug::LogInfo("[B{:X} f{}]  ROT(c) accel={} speed {:.2f}->{:.2f} target={:.1f} |Vel|now={:.2f}", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(),
-			//	accel_value, speedBefore, current_speed, speed_target, this->Velocity.Length());
+			//Debug::LogInfo("[B{:X} f{}]  ROT(c) accel={} speed {:.2f}->{:.2f} max={:.1f} |Vel|now={:.2f}", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(),
+			//	acceleration, speedBefore, currentSpeed, maxSpeed, this->Velocity.Length());
+		};
 
-			// ---------- (d) homing turn ------------------------------------
-			auto GetTargetCoords = [this, pTypeExt]() -> CoordStruct
-				{
-					if (pTypeExt->MissileKeepTargetCoord.Get(FakeRulesClass::Instance()->MissileKeepTargetCoord))
-					{
-						if (!this->Target)
-						{
-							return this->TargetCoords;
-						}
-					}
+	auto GetHomingAimCoord = [this, pTypeExt]() -> CoordStruct
+		{
+			if (pTypeExt->MissileKeepTargetCoord.Get(FakeRulesClass::Instance()->MissileKeepTargetCoord))
+			{
+				if (!this->Target)
+					return this->TargetCoords;
+			}
 
-					if (auto pObject = flag_cast_to<ObjectClass*>(this->Target))
-						return pObject->GetTargetCoords();
+			if (auto pObject = flag_cast_to<ObjectClass*>(this->Target))
+				return pObject->GetTargetCoords();
 
-					return this->Target ? this->Target->GetCenterCoords() : CoordStruct::Empty;
-				};
+			return this->Target ? this->Target->GetCenterCoords() : CoordStruct::Empty;
+		};
 
-			CoordStruct pCoordTarget = GetTargetCoords();
-			const bool aimIsDefault = (pCoordTarget == CoordStruct::Empty);
-
-			//Debug::LogInfo("[B{:X} f{}]  ROT(d) aim=({},{},{}) aimIsDefault={} keepTargetCoord={} isObjectFlag={}", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(),
-			//	CXYZ(pCoordTarget), aimIsDefault,
-			//	pTypeExt->MissileKeepTargetCoord.Get(FakeRulesClass::Instance()->MissileKeepTargetCoord),
-			//	flag_cast_to<ObjectClass*>(this->Target) != nullptr);
-
-			// Hook 0x466BAF — MissileROTVar (type-ext override)
+	// ---------- (d) turn amount (Hook 0x466BAF — MissileROTVar) ---------------
+	auto ComputeHomingTurn = [this, pTypeExt](const CoordStruct& targetCoord) -> DirStruct
+		{
 			const int    nFrame = (Unsorted::CurrentFrame.get() + this->Fetch_ID()) % 15;
 			const double nMissileROTVar = pTypeExt->MissileROTVar.Get(RulesClass::Instance->MissileROTVar);
 
-			int rot_amount = static_cast<int>(
+			int rotAmount = static_cast<int>(
 				(Math::sin(static_cast<double>(nFrame)
 					* Math::ONE_FIFTEENTH
 					* Math::GAME_TWOPI) * nMissileROTVar
@@ -911,547 +999,679 @@ void FakeBulletClass::_AI()
 				* static_cast<double>(this->Type->ROT));
 
 			const CoordStruct pCenter = this->GetCoords();
-			const CoordStruct homing_offset = pCenter - pCoordTarget;
-			const int homingDist = static_cast<int>(homing_offset.Length());
+			const CoordStruct homingOffset = pCenter - targetCoord;
+			const int homingDist = static_cast<int>(homingOffset.Length());
 
 			if (homingDist < 256)
-				rot_amount = static_cast<int>(rot_amount * 1.5);
-
-			const CoordStruct pre_motion_coord = _thisCoord;
-
-			const bool target_is_aircraft = cast_to<AircraftClass*>(this->Target) != nullptr;
+				rotAmount = static_cast<int>(rotAmount * 1.5);
 
 			DirStruct dir { };
 			if (!this->CourseLock)
-				dir.Raw = static_cast<unsigned short>((rot_amount & 0xFF) << 8);
+				dir.Raw = static_cast<unsigned short>((rotAmount & 0xFF) << 8);
 
-			//Debug::LogInfo("[B{:X} f{}]  ROT(d) nFrame={} rotVar={:.3f} rot={} (x1.5 if <256) center=({},{},{}) homingDist={} aircraftTarget={} dirRaw={}",
+			//Debug::LogInfo("[B{:X} f{}]  ROT(d) nFrame={} rotVar={:.3f} rot={} (x1.5 if <256) center=({},{},{}) homingDist={} dirRaw={}",
 			//	reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(),
-			//	nFrame, nMissileROTVar, rot_amount, CXYZ(pCenter), homingDist, target_is_aircraft, dir.Raw);
+			//	nFrame, nMissileROTVar, rotAmount, CXYZ(pCenter), homingDist, dir.Raw);
 
-			const int new_height = missile_maths(&_thisCoord, &this->Velocity, &pCoordTarget, &dir,
-				target_is_aircraft,
+			return dir;
+		};
+
+	// ---------- (e) altitude safety overrides ---------------------------------
+	auto ApplyHomingAltitudeOverrides = [this, pTypeExt, FlagImpact]
+	(StepState& s, int newHeight, bool aimIsNone, const CoordStruct& targetCoord)
+		{
+			const double speedAfter = this->Velocity.Length();
+			const int curHeight = this->GetHeight();
+
+			const bool motionWithinHalfSpeed = (speedAfter * 0.5 >= newHeight);
+			const bool isGrounded = (curHeight <= 0);
+
+			//Debug::LogInfo("[B{:X} f{}]  ROT(e) speedAfter={:.2f} half={:.2f} newHeight={} motionWithinHalfSpeed={} curHeight={} isGrounded={}", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(),
+			//	speedAfter, speedAfter * 0.5, newHeight, motionWithinHalfSpeed, curHeight, isGrounded);
+
+			if (motionWithinHalfSpeed || isGrounded)
+			{
+				FlagImpact(s);
+
+				//Debug::LogInfo("[B{:X} f{}]  ROT(e) IMPACT FLAGGED by {}", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(), motionWithinHalfSpeed ? "motionWithinHalfSpeed" : "isGrounded");
+
+				if (curHeight > 0 && !this->Type->Airburst && !aimIsNone)
+					s.coord = targetCoord;
+			}
+
+			// Hook 0x466E9F — MissileSafetyAltitude (type-ext override)
+			if (!aimIsNone)
+				return;
+
+			if (curHeight >= pTypeExt->GetMissileSaveAltitude(RulesClass::Instance()))
+			{
+				//Debug::LogInfo("[B{:X} f{}]  ROT(e) IMPACT FLAGGED by safety altitude", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame());
+				FlagImpact(s);
+			}
+		};
+
+	// ---------- (f) smoothed "no progress" trigger. true => stall impact ------
+	auto HomingStallTriggered = [this, FlagImpact]
+	(StepState& s, const CoordStruct& oldCoord, const CoordStruct& targetCoord) -> bool
+		{
+			if (this->CourseLock)
+				return false;
+
+			const int distPre = static_cast<int>((oldCoord - targetCoord).Length());
+			const int distPost = static_cast<int>((s.coord - targetCoord).Length());
+			const int distDelta = distPre - distPost;
+
+			if (this->TrendSampleCount < 60)
+			{
+				this->TrendSampleCount++;
+				this->SmoothedDistanceDelta += distDelta;
+				return false;
+			}
+
+			this->SmoothedDistanceDelta = this->SmoothedDistanceDelta
+				* Math::ProximityFuseDecayFactor + distDelta;
+
+			//Debug::LogInfo("[B{:X} f{}]  ROT(f) distPre={} distPost={} delta={} smoothed={:.2f}", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(),
+			//	distPre, distPost, distDelta, this->SmoothedDistanceDelta);
+
+			if (this->SmoothedDistanceDelta < 0.0 || this->SmoothedDistanceDelta >= 60.0)
+				return false;
+
+			if (this->Type->Airburst || this->Type->VeryHigh)
+				return false;
+
+			//Debug::LogInfo("[B{:X} f{}]  ROT(f) STALL TRIGGER", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame());
+			FlagImpact(s);
+			return true;
+		};
+
+	// ---------- (g) wall-top Z crossing ---------------------------------------
+	auto ApplyHomingBridgeCrossing = [this]
+	(StepState& s, const CoordStruct& oldCoord, CellClass* pCellAfter)
+		{
+			if (s.impact != ImpactType::None)
+				return;
+
+			if (!pCellAfter->ContainsBridgeHead()
+				&& !MapClass::Instance->GetCellAt(oldCoord)->ContainsBridgeHead())
+				return;
+
+			const int wallTop = MapClass::Instance->GetCellFloorHeight(s.coord) + CellClass::BridgeHeight;
+
+			//Debug::LogInfo("[B{:X} f{}]  ROT(g) bridge cell: wallTop={} z {}->{}", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(), wallTop, oldCoord.Z, s.coord.Z);
+
+			const bool crossed = (s.coord.Z > wallTop && oldCoord.Z < wallTop)
+				|| (s.coord.Z < wallTop && oldCoord.Z > wallTop);
+
+			if (!crossed)
+				return;
+
+			//Debug::LogInfo("[B{:X} f{}]  ROT(g) IMPACT FLAGGED by wall-top crossing", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame());
+			s.impact = ImpactType::Normal;
+			s.coord.Z = wallTop;
+			s.forced = true;
+		};
+
+	// ---------- StepHoming ----------------------------------------------------
+	auto StepHoming = [this, pExt, UpdateCourseLockAndSpeed, GetHomingAimCoord, ComputeHomingTurn,
+		ApplyHomingAltitudeOverrides, HomingStallTriggered, ApplyHomingBridgeCrossing](StepState& s)
+		{
+			s.tag = "ROT-end";
+
+			// Hook 0x4668BD — Inviso interceptors detonate immediately
+			if (this->Type->Inviso && pExt->InterceptorTechnoType)
+			{
+				//Debug::LogInfo("[B{:X} f{}]  END: inviso interceptor detonation", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame());
+				this->Explode(s.forced);
+				this->UnInit();
+				this->LastMapCoords = CellClass::Coord2Cell(s.coord);
+				s.finished = true;
+				return;
+			}
+
+			UpdateCourseLockAndSpeed();
+
+			CoordStruct targetCoord = GetHomingAimCoord();
+			const bool aimIsNone = (targetCoord == CoordStruct::Empty);
+
+			//Debug::LogInfo("[B{:X} f{}]  ROT(d) aim=({},{},{}) aimIsNone={}", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(),
+			//	CXYZ(targetCoord), aimIsNone);
+
+			DirStruct dir = ComputeHomingTurn(targetCoord);
+
+			const CoordStruct oldCoord = s.coord;
+			const bool targetIsAircraft = cast_to<AircraftClass*>(this->Target) != nullptr;
+
+			const int newHeight = missile_maths(&s.coord, &this->Velocity, &targetCoord, &dir,
+				targetIsAircraft,
 				this->Type->Airburst,
 				this->Type->VeryHigh,
 				this->Type->Level);
 
 			//Debug::LogInfo("[B{:X} f{}]  ROT(d) missile_maths ret={} coord ({},{},{})->({},{},{}) Vel=({:.3f},{:.3f},{:.3f}) aimAfter=({},{},{})", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(),
-			//	new_height, CXYZ(pre_motion_coord), CXYZ(_thisCoord),
-			//	this->Velocity.X, this->Velocity.Y, this->Velocity.Z, CXYZ(pCoordTarget));
+			//	newHeight, CXYZ(oldCoord), CXYZ(s.coord),
+			//	this->Velocity.X, this->Velocity.Y, this->Velocity.Z, CXYZ(targetCoord));
 
-			auto pCellAfter = MapClass::Instance->GetCellAt(_thisCoord);
+			auto pCellAfter = MapClass::Instance->GetCellAt(s.coord);
 
-			// ---------- (e) altitude safety overrides ----------------------
-			const double speed_after = this->Velocity.Length();
-			const int cur_height = this->GetHeight();
+			ApplyHomingAltitudeOverrides(s, newHeight, aimIsNone, targetCoord);
 
-			const bool condA = (speed_after * 0.5 >= new_height);
-			const bool condB = (cur_height <= 0);
-
-			//Debug::LogInfo("[B{:X} f{}]  ROT(e) speedAfter={:.2f} half={:.2f} new_height={} condA(half>=new_height)={} cur_height={} condB(height<=0)={}", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(),
-			//	speed_after, speed_after * 0.5, new_height, condA, cur_height, condB);
-
-			if (condA || condB)
+			if (HomingStallTriggered(s, oldCoord, targetCoord))
 			{
-				destroyed = true;
-				markType = 1;
-
-				//Debug::LogInfo("[B{:X} f{}]  ROT(e) IMPACT FLAGGED by {}", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(), condA ? "condA (speed/2 >= motion)" : "condB (height<=0)");
-
-				if (cur_height > 0
-					&& !this->Type->Airburst
-					&& !aimIsDefault)
-				{
-					//Debug::LogInfo("[B{:X} f{}]  ROT(e) coord snapped to aim ({},{},{})", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(), CXYZ(pCoordTarget));
-					_thisCoord = pCoordTarget;
-				}
+				s.tag = "ROT-stall";
+				return;
 			}
 
-			// Hook 0x466E9F — MissileSafetyAltitude (type-ext override)
-			if (aimIsDefault)
-			{
-				//Debug::LogInfo("[B{:X} f{}]  ROT(e) aim is default; safetyAlt={} cur_height={}", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(),
-				//	pTypeExt->GetMissileSaveAltitude(RulesClass::Instance()), cur_height);
-
-				if (cur_height >= pTypeExt->GetMissileSaveAltitude(RulesClass::Instance()))
-				{
-					//Debug::LogInfo("[B{:X} f{}]  ROT(e) IMPACT FLAGGED by safety altitude", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame());
-					destroyed = true;
-					markType = 1;
-				}
-			}
-
-			// ---------- (f) smoothed "no progress" trigger -----------------
-			const int dist_pre = static_cast<int>((pre_motion_coord - pCoordTarget).Length());
-			const int dist_post = static_cast<int>((_thisCoord - pCoordTarget).Length());
-			const int dist_delta = dist_pre - dist_post;
-
-			//Debug::LogInfo("[B{:X} f{}]  ROT(f) dist_pre={} dist_post={} delta={} CourseLock={} trendCount={} smoothed={:.2f}", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(),
-			//	dist_pre, dist_post, dist_delta, this->CourseLock, this->TrendSampleCount,
-			//	this->SmoothedDistanceDelta);
-
-			if (!this->CourseLock)
-			{
-				if (this->TrendSampleCount < 60)
-				{
-					++this->TrendSampleCount;
-					this->SmoothedDistanceDelta += dist_delta;
-				}
-				else
-				{
-					this->SmoothedDistanceDelta = this->SmoothedDistanceDelta
-						* Math::ProximityFuseDecayFactor + dist_delta;
-
-					//Debug::LogInfo("[B{:X} f{}]  ROT(f) smoothed now {:.2f}", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(), this->SmoothedDistanceDelta);
-
-					if (this->SmoothedDistanceDelta >= 0.0 && this->SmoothedDistanceDelta < 60.0)
-					{
-						if (!this->Type->Airburst && !this->Type->VeryHigh)
-						{
-							//Debug::LogInfo("[B{:X} f{}]  ROT(f) STALL TRIGGER", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame());
-							destroyed = true;
-							markType = 1;
-							MarkAndContinue("ROT-stall", _thisCoord, destroyed, markType, snapToTarget);
-							return;
-						}
-					}
-				}
-			}
-
-			// ---------- (g) wall-top Z crossing ----------------------------
-			if (markType == 0
-				&& (pCellAfter->ContainsBridgeHead()
-					|| MapClass::Instance->GetCellAt(pre_motion_coord)->ContainsBridgeHead()))
-			{
-				const int wall_top = MapClass::Instance->GetCellFloorHeight(_thisCoord) + CellClass::BridgeHeight;
-
-				//Debug::LogInfo("[B{:X} f{}]  ROT(g) bridge cell: wall_top={} z {}->{}", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(), wall_top, pre_motion_coord.Z, _thisCoord.Z);
-
-				if ((_thisCoord.Z > wall_top && pre_motion_coord.Z < wall_top)
-					|| (_thisCoord.Z < wall_top && pre_motion_coord.Z > wall_top))
-				{
-					//Debug::LogInfo("[B{:X} f{}]  ROT(g) IMPACT FLAGGED by wall-top crossing", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame());
-					markType = 1;
-					_thisCoord.Z = wall_top;
-					destroyed = true;
-				}
-			}
-
-			MarkAndContinue("ROT-end", _thisCoord, destroyed, markType, snapToTarget);
-			return; // end ROT projectile update
-		}
-
-		// ====================================================================
-		//  Non-homing: shared target / techno proximity (0x4677D3)
-		// ====================================================================
-		VelocityClass vel_copy = this->Velocity;
-		const double vel_len = vel_copy.Length();
-
-		auto CheckBuildingCell = [this, pExt, &destroyed, &markType, &snapToTarget, MarkAndContinue, ApplyNukeWarhead]
-		(CoordStruct& coords, VelocityClass& veloc)
-			{
-				//Debug::LogInfo("[B{:X} f{}]  CBC enter coords=({},{},{}) destroyed={} markType={}", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(), CXYZ(coords), destroyed, markType);
-
-				// Hook 0x4677D3 — TargetCoordCheck_Trajectories
-				bool skip_building_check = false;
-				if (auto& pTraj = pExt->Trajectory)
-				{
-					switch (pTraj->OnAITargetCoordCheck(coords))
-					{
-					case TrajectoryCheckReturnType::SkipGameCheck: //0x4678F8
-					{
-						skip_building_check = true;
-						break;
-					}
-					case TrajectoryCheckReturnType::SatisfyGameCheck: //0x467879
-					{
-						markType = 1;
-						destroyed = true;
-						snapToTarget = true;
-						MarkAndContinue("CBC-traj-satisfy", coords, destroyed, markType, snapToTarget);
-						return;
-					}
-					case TrajectoryCheckReturnType::Detonate: //0x467E53
-					{
-						ApplyNukeWarhead("CBC-traj-detonate", destroyed, coords);
-						return;
-					}
-					default:
-						break;
-					}
-				}
-
-				// ---------- (a) target cell / building footprint -------------
-				if (!skip_building_check)
-				{
-					const CellStruct cell_now = CellClass::Coord2Cell(coords);
-					const CellStruct cell_target = CellClass::Coord2Cell(this->TargetCoords);
-
-					const bool target_cell_match = (cell_now.X == cell_target.X)
-						&& (cell_now.Y == cell_target.Y)
-						&& !this->Type->Vertical
-						&& this->GetHeight() < 2 * Unsorted::LevelHeight;
-
-					//Debug::LogInfo("[B{:X} f{}]  CBC(a) cellNow=({},{}) cellTarget=({},{}) height={} cap={} match={}", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(),
-					//	cell_now.X, cell_now.Y, cell_target.X, cell_target.Y,
-					//	this->GetHeight(), 2 * Unsorted::LevelHeight, target_cell_match);
-
-					if (target_cell_match)
-					{
-						markType = 1;
-						destroyed = true;
-						snapToTarget = true;
-						MarkAndContinue("CBC-target-cell", coords, destroyed, markType, snapToTarget);
-						return;
-					}
-
-					auto pBldNow = MapClass::Instance->GetCellAt(cell_now)->GetBuilding();
-					auto pBldTarget = MapClass::Instance->GetCellAt(cell_target)->GetBuilding();
-
-					const bool building_footprint_hit = pBldNow
-						&& !this->Type->Vertical
-						&& pBldNow == pBldTarget
-						&& this->GetHeight() < 2 * Unsorted::LevelHeight;
-
-					if (building_footprint_hit)
-					{
-						markType = 1;
-						destroyed = true;
-						snapToTarget = true;
-						MarkAndContinue("CBC-building-footprint", coords, destroyed, markType, snapToTarget);
-						return;
-					}
-				}
-
-				// ---------- (b) techno-on-cell / in-map / ground-hug ---------
-				auto FinishFlight = [this, &markType, &destroyed, &snapToTarget, MarkAndContinue]
-				(CoordStruct& c, VelocityClass& v)
-					{
-						if (!MapClass::Instance->IsValid(c))
-						{
-							//Debug::LogInfo("[B{:X} f{}]  CBC(b) coord outside map -> markType=2", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame());
-							markType = 2;
-							destroyed = true;
-							c = this->Location;
-							MarkAndContinue("CBC-out-of-map", c, destroyed, markType, snapToTarget);
-							return;
-						}
-
-						// Hook 0x467AB2 — Parabomb
-						if (!this->Type->Vertical && !this->HasParachute)
-							this->Velocity = v;
-
-						//Debug::LogInfo("[B{:X} f{}]  CBC(b) stored Vel=({:.3f},{:.3f},{:.3f}) |Vel|={:.2f} height={}", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(),
-						//	this->Velocity.X, this->Velocity.Y, this->Velocity.Z,
-						//	this->Velocity.Length(), this->GetHeight());
-
-						if (this->Velocity.Length() < 10.0 && this->GetHeight() < 10)
-						{
-							//Debug::LogInfo("[B{:X} f{}]  CBC(b) IMPACT FLAGGED: slow + low", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame());
-							markType = 1;
-							destroyed = true;
-						}
-
-						MarkAndContinue("CBC-finish", c, destroyed, markType, snapToTarget);
-					};
-
-				auto pCellAtCoord = MapClass::Instance->GetCellAt(coords);
-				auto pTechnoOnCell = pCellAtCoord->FindTechnoNearestTo(Point2D::Empty, false, nullptr);
-
-				//Debug::LogInfo("[B{:X} f{}]  CBC(b) technoOnCell={:X}", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(), reinterpret_cast<std::uintptr_t>(pTechnoOnCell));
-
-				// Hook 0x467927 — trajectory techno check
-				if (auto& pTraj = pExt->Trajectory)
-				{
-					switch (pTraj->OnAITechnoCheck(pTechnoOnCell))
-					{
-					case TrajectoryCheckReturnType::SkipGameCheck: //0x467A2B
-					{
-						FinishFlight(coords, veloc);
-						return;
-					}
-					case TrajectoryCheckReturnType::SatisfyGameCheck://0x4679EB
-					{
-						markType = 1;
-						destroyed = true;
-						if (!this->Type->Inaccurate)
-							coords = pTechnoOnCell->Location;
-						MarkAndContinue("CBC-traj-techno-satisfy", coords, destroyed, markType, snapToTarget);
-						return;
-					}
-					case TrajectoryCheckReturnType::Detonate://0x467E53
-					{
-						ApplyNukeWarhead("CBC-traj-techno-detonate", destroyed, coords);
-						return;
-					}
-					default:
-						break;
-					}
-				}
-
-				const auto pPayback = this->Owner;
-				const bool is_self_hit = pTechnoOnCell && pPayback && (pTechnoOnCell == pPayback);
-				const bool is_ally_hit = pTechnoOnCell && pPayback && pPayback->Owner->IsAlliedWith(pTechnoOnCell);
-				const bool techno_close_enough = pTechnoOnCell
-					&& (coords - pTechnoOnCell->Location).Length() < 128.0;
-
-				//Debug::LogInfo("[B{:X} f{}]  CBC(b) self={} ally={} close={}", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(), is_self_hit, is_ally_hit, techno_close_enough);
-
-				if (!is_self_hit && !is_ally_hit && techno_close_enough)
-				{
-					markType = 1;
-					destroyed = true;
-
-					if (!this->Type->Inaccurate)
-						coords = pTechnoOnCell->Location;
-
-					MarkAndContinue("CBC-techno-hit", coords, destroyed, markType, snapToTarget);
-					return;
-				}
-
-				FinishFlight(coords, veloc);
-			};
-
-		// ====================================================================
-		//  Non-homing: vertical
-		// ====================================================================
-		if (this->Type->Vertical)
-		{
-			if (static_cast<int>(vel_len) < this->Speed)
-			{
-				const double new_speed = static_cast<double>(static_cast<int>(vel_len) + this->Type->Acceleration);
-
-				this->Velocity.SetXIfZeroXYZ();
-				const double cur_mag = this->Velocity.Length();
-
-				this->Velocity *= (new_speed / cur_mag);
-				//Debug::LogInfo("[B{:X} f{}]  VERT accel: new_speed={:.1f}", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(), new_speed);
-			}
-
-			const CoordStruct pre = _thisCoord;
-			_thisCoord.operator+=(this->Velocity.ToCoord());
-
-			//Debug::LogInfo("[B{:X} f{}]  VERT coord ({},{},{})->({},{},{}) detAlt={} height={}", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(),
-			//	CXYZ(pre), CXYZ(_thisCoord), this->Type->DetonationAltitude, this->GetHeight());
-
-			if (_thisCoord.Z > this->Type->DetonationAltitude)
-			{
-				//Debug::LogInfo("[B{:X} f{}]  VERT IMPACT: above detonation altitude", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame());
-				markType = 1;
-				destroyed = true;
-			}
-			else if (this->GetHeight() < 0)
-			{
-				//Debug::LogInfo("[B{:X} f{}]  VERT IMPACT: height<0", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame());
-				markType = 1;
-				destroyed = true;
-			}
-			else
-			{
-				const int wall_top = MapClass::Instance->GetCellFloorHeight(_thisCoord) + CellClass::BridgeHeight;
-				auto pCellNew = MapClass::Instance->GetCellAt(_thisCoord);
-				auto pCellPre = MapClass::Instance->GetCellAt(pre);
-
-				if (pCellNew->ContainsBridgeHead() || pCellPre->ContainsBridgeHead())
-				{
-					const bool crossed = (_thisCoord.Z < wall_top)
-						? (pre.Z >= wall_top)
-						: (pre.Z < wall_top);
-
-					//Debug::LogInfo("[B{:X} f{}]  VERT bridge wall_top={} crossed={}", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(), wall_top, crossed);
-
-					if (crossed)
-					{
-						markType = 1;
-						destroyed = true;
-					}
-				}
-			}
-
-			CheckBuildingCell(_thisCoord, vel_copy);
-			return;
-		}
-
-		// ====================================================================
-		//  Non-homing: ballistic
-		// ====================================================================
-		VelocityClass newVel = this->Velocity;
-
-		if (vel_len < 8.0)
-			markType = 1;
-
-		Vector3D<double> pos_ {
-			static_cast<double>(_thisCoord.X),
-			static_cast<double>(_thisCoord.Y),
-			static_cast<double>(_thisCoord.Z)
+			ApplyHomingBridgeCrossing(s, oldCoord, pCellAfter);
 		};
 
-		// Hook 0x4671B9 — ApplyGravity
-		const double gravity = pTypeExt->GetAdjustedGravity();
-		newVel.Z -= gravity;
-
-		//Debug::LogInfo("[B{:X} f{}]  BALL start pos=({:.1f},{:.1f},{:.1f}) vel=({:.3f},{:.3f},{:.3f}) gravity={:.3f} (Rules={} Floater={}) slow(<8)={}", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(),
-		//	pos_.X, pos_.Y, pos_.Z, newVel.X, newVel.Y, newVel.Z, gravity,
-		//	RulesClass::Instance->Gravity, this->Type->Floater, vel_len < 8.0);
-
-		const CoordStruct prevCoord = _thisCoord;
-
-		// Hook 0x46745C — Position_Trajectories (Phobos)
-		if (pExt->Trajectory)
+	// ########################################################################
+	//  MOTION: VERTICAL
+	// ########################################################################
+	auto VerticalCrossedBridgeDeck = [](const CoordStruct& now, const CoordStruct& pre) -> bool
 		{
-			VelocityClass position_as_velocity { pos_.X, pos_.Y, pos_.Z };
+			auto pCellNew = MapClass::Instance->GetCellAt(now);
+			auto pCellPre = MapClass::Instance->GetCellAt(pre);
 
-			pExt->Trajectory->OnAIVelocity(&this->Velocity, &position_as_velocity);
+			if (!pCellNew->ContainsBridgeHead() && !pCellPre->ContainsBridgeHead())
+				return false;
 
-			pos_.X = position_as_velocity.X;
-			pos_.Y = position_as_velocity.Y;
-			pos_.Z = position_as_velocity.Z;
+			const int wallTop = MapClass::Instance->GetCellFloorHeight(now) + CellClass::BridgeHeight;
 
-			if (!pExt->LaserTrails.empty())
+			const bool crossed = (now.Z < wallTop)
+				? (pre.Z >= wallTop)
+				: (pre.Z < wallTop);
+
+			//Debug::LogInfo("VERT bridge wallTop={} crossed={}", wallTop, crossed);
+			return crossed;
+		};
+
+	auto StepVertical = [this, FlagImpact, VerticalCrossedBridgeDeck](StepState& s)
+		{
+			const double speed = s.vel.Length();
+
+			if (static_cast<int>(speed) < this->Speed)
 			{
-				CoordStruct futureCoords = (newVel + position_as_velocity).ToCoord();
+				const double newSpeed = static_cast<double>(static_cast<int>(speed) + this->Type->Acceleration);
 
-				for (auto& trail : pExt->LaserTrails)
-				{
-					if (!trail->LastLocation.isset())
-						trail->LastLocation = this->Location;
-					trail->Update(futureCoords);
-				}
+				this->Velocity.SetXIfZeroXYZ();
+				const double curMag = this->Velocity.Length();
+
+				this->Velocity *= (newSpeed / curMag);
+				//Debug::LogInfo("[B{:X} f{}]  VERT accel: newSpeed={:.1f}", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(), newSpeed);
 			}
-		}
 
-		pos_ += (*reinterpret_cast<Vector3D<double>*>(&newVel));
+			const CoordStruct pre = s.coord;
+			s.coord.operator+=(this->Velocity.ToCoord());
 
-		CoordStruct newCoord = VelocityClass::Vec3DToVel(pos_).ToCoord();
+			//Debug::LogInfo("[B{:X} f{}]  VERT coord ({},{},{})->({},{},{}) detAlt={} height={}", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(),
+			//	CXYZ(pre), CXYZ(s.coord), this->Type->DetonationAltitude, this->GetHeight());
 
-		const int groundZ = MapClass::Instance->GetCellFloorHeight(newCoord);
-		const int groundBias = groundZ + CellClass::BridgeHeight;
-		CellClass* pCell = MapClass::Instance->GetCellAt(newCoord);
-
-		bool fellThrough = false;
-		bool risenThrough = false;
-
-		if (pCell->ContainsBridgeHead() || MapClass::Instance->GetCellAt(prevCoord)->ContainsBridgeHead())
-		{
-			if (newCoord.Z < groundBias)
-				fellThrough = prevCoord.Z >= groundBias;
-			else
-				risenThrough = prevCoord.Z < groundBias;
-		}
-
-		auto BallisticHitsBuilding = [](BulletClass* pBullet, CellClass* pHitCell)
+			if (s.coord.Z > this->Type->DetonationAltitude)
 			{
-				BuildingClass* pBuilding = pHitCell->GetBuilding();
-				if (!pBuilding)
-					return pHitCell->ConnectsToOverlay(-1, -1); // wall check
+				//Debug::LogInfo("[B{:X} f{}]  VERT IMPACT: above detonation altitude", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame());
+				FlagImpact(s);
+				return;
+			}
 
-				TechnoClass* pPayback = pBullet->Owner;
-				bool hit = true;
+			if (this->GetHeight() < 0)
+			{
+				//Debug::LogInfo("[B{:X} f{}]  VERT IMPACT: height<0", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame());
+				FlagImpact(s);
+				return;
+			}
 
-				if (static_cast<TechnoClass*>(pBuilding) == pPayback
-					|| (pBuilding->Type->LaserFence && pBuilding->LaserFenceFrame >= 8))
-					hit = false;
+			if (VerticalCrossedBridgeDeck(s.coord, pre))
+				FlagImpact(s);
+		};
 
-				if (pBuilding->IsStrange())
-					hit = false;
+	// ########################################################################
+	//  MOTION: BALLISTIC
+	// ########################################################################
+	auto IsBlockedByBuilding = [](BulletClass* pBullet, CellClass* pHitCell)
+		{
+			BuildingClass* pBuilding = pHitCell->GetBuilding();
+			if (!pBuilding)
+				return pHitCell->ConnectsToOverlay(-1, -1); // wall check
 
-				if (pPayback && pPayback->Owner->IsAlliedWith(pBuilding))
-					hit = false;
+			TechnoClass* pPayback = pBullet->Owner;
+			bool hit = true;
 
-				return hit;
+			if (static_cast<TechnoClass*>(pBuilding) == pPayback
+				|| (pBuilding->Type->LaserFence && pBuilding->LaserFenceFrame >= 8))
+				hit = false;
+
+			if (pBuilding->IsStrange())
+				hit = false;
+
+			if (pPayback && pPayback->Owner->IsAlliedWith(pBuilding))
+				hit = false;
+
+			return hit;
+		};
+
+	auto ReflectVelocityOffRamp = [](CoordStruct& impactCoord, VelocityClass& vel, double elasticity)
+		{
+			Matrix3D tmpRamp { };
+			const Matrix3D ramp = *Game::GetRampMtx(&tmpRamp, TacticalClass::Instance->GetRamp(&impactCoord));
+			const Matrix3D inv = ramp.InvertRigid();
+
+			Vector3D<float> in {
+				static_cast<float>(vel.X),
+				static_cast<float>(-vel.Y),
+				static_cast<float>(vel.Z)
 			};
 
-		bool hitBuilding = false;
-		if (!fellThrough && !risenThrough)
-		{
-			const double dGround = static_cast<double>(groundZ);
-			if (pos_.Z >= dGround && pos_.Z - 150.0 < dGround)
-				hitBuilding = BallisticHitsBuilding(this, pCell);
-		}
+			Vector3D<float> rotated = inv.RotateVector(in);
 
-		const bool belowGround = pos_.Z < static_cast<double>(groundZ);
+			const float e = static_cast<float>(elasticity);
+			rotated.X *= e;
+			rotated.Y *= e;
+			rotated.Z *= e;
+			rotated.Z = -rotated.Z;
 
-		//Debug::LogInfo("[B{:X} f{}]  BALL new pos=({:.1f},{:.1f},{:.1f}) newCoord=({},{},{}) groundZ={} bias={} fell={} risen={} hitBuilding={} belowGround={}", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(),
-		//	pos_.X, pos_.Y, pos_.Z, CXYZ(newCoord), groundZ, groundBias,
-		//	fellThrough, risenThrough, hitBuilding, belowGround);
+			Vector3D<float> out = ramp.RotateVector(rotated);
 
-		if (!belowGround && !fellThrough && !risenThrough && !hitBuilding)
+			vel.X = static_cast<double>(out.X);
+			vel.Y = static_cast<double>(-out.Y);
+			vel.Z = static_cast<double>(out.Z);
+		};
+
+	// Hook 0x46745C — Position_Trajectories (Phobos)
+	auto ApplyTrajectoryPosition = [this, pExt](Vector3D<double>& pos, const VelocityClass& newVel)
 		{
-			_thisCoord = VelocityClass::Vec3DToVel(pos_).ToCoord();
-		}
-		else
+			if (!pExt->Trajectory)
+				return;
+
+			VelocityClass positionAsVelocity { pos.X, pos.Y, pos.Z };
+
+			pExt->Trajectory->OnAIVelocity(&this->Velocity, &positionAsVelocity);
+
+			pos.X = positionAsVelocity.X;
+			pos.Y = positionAsVelocity.Y;
+			pos.Z = positionAsVelocity.Z;
+
+			if (pExt->LaserTrails.empty())
+				return;
+
+			CoordStruct futureCoords = (newVel + positionAsVelocity).ToCoord();
+
+			for (auto& trail : pExt->LaserTrails)
+			{
+				if (!trail->LastLocation.isset())
+					trail->LastLocation = this->Location;
+				trail->Update(futureCoords);
+			}
+		};
+
+	auto ProbeBallisticContact = [this, IsBlockedByBuilding]
+	(const Vector3D<double>& pos, const CoordStruct& newCoord, const CoordStruct& prevCoord) -> BallisticContact
 		{
-			bool impact = true;
+			BallisticContact c;
+			c.groundZ = MapClass::Instance->GetCellFloorHeight(newCoord);
+			c.groundBias = c.groundZ + CellClass::BridgeHeight;
+			CellClass* pCell = MapClass::Instance->GetCellAt(newCoord);
+
+			if (pCell->ContainsBridgeHead() || MapClass::Instance->GetCellAt(prevCoord)->ContainsBridgeHead())
+			{
+				if (newCoord.Z < c.groundBias)
+					c.fellThrough = prevCoord.Z >= c.groundBias;
+				else
+					c.risenThrough = prevCoord.Z < c.groundBias;
+			}
+
+			if (!c.fellThrough && !c.risenThrough)
+			{
+				const double dGround = static_cast<double>(c.groundZ);
+				if (pos.Z >= dGround && pos.Z - 150.0 < dGround)
+					c.hitBuilding = IsBlockedByBuilding(this, pCell);
+			}
+
+			c.belowGround = pos.Z < static_cast<double>(c.groundZ);
+
+			//Debug::LogInfo("[B{:X} f{}]  BALL new pos=({:.1f},{:.1f},{:.1f}) newCoord=({},{},{}) groundZ={} bias={} fell={} risen={} hitBuilding={} belowGround={}", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(),
+			//	pos.X, pos.Y, pos.Z, CXYZ(newCoord), c.groundZ, c.groundBias,
+			//	c.fellThrough, c.risenThrough, c.hitBuilding, c.belowGround);
+
+			return c;
+		};
+
+	auto RespondToBallisticContact = [this, FlagImpact, ReflectVelocityOffRamp]
+	(StepState& s, Vector3D<double>& pos, const BallisticContact& c, CoordStruct& newCoord)
+		{
+			bool isImpact = true;
 
 			if (this->Owner)
 			{
-				if (fellThrough)
-					pos_.Z = static_cast<double>(groundBias);
-				else if (risenThrough)
-					pos_.Z = static_cast<double>(groundBias - 20);
+				if (c.fellThrough)
+					pos.Z = static_cast<double>(c.groundBias);
+				else if (c.risenThrough)
+					pos.Z = static_cast<double>(c.groundBias - 20);
 				else
-					impact = false;
+					isImpact = false;
 			}
 			else
 			{
-				if (fellThrough)
-					pos_.Z = static_cast<double>(groundBias);
-				else if (risenThrough)
-					pos_.Z = static_cast<double>(groundBias - 20);
-				else if (static_cast<double>(groundZ - 100) < pos_.Z)
-					pos_.Z = static_cast<double>(groundZ);
+				if (c.fellThrough)
+					pos.Z = static_cast<double>(c.groundBias);
+				else if (c.risenThrough)
+					pos.Z = static_cast<double>(c.groundBias - 20);
+				else if (static_cast<double>(c.groundZ - 100) < pos.Z)
+					pos.Z = static_cast<double>(c.groundZ);
 
-				auto BounceOffRamp = [](CoordStruct& impactCoord, VelocityClass& vel, double elasticity)
-					{
-						Matrix3D tmpRamp { };
-						const Matrix3D ramp = *Game::GetRampMtx(&tmpRamp, TacticalClass::Instance->GetRamp(&impactCoord));
-						const Matrix3D inv = ramp.InvertRigid();
-
-						Vector3D<float> in {
-							static_cast<float>(vel.X),
-							static_cast<float>(-vel.Y),
-							static_cast<float>(vel.Z)
-						};
-
-						Vector3D<float> rotated = inv.RotateVector(in);
-
-						const float e = static_cast<float>(elasticity);
-						rotated.X *= e;
-						rotated.Y *= e;
-						rotated.Z *= e;
-						rotated.Z = -rotated.Z;
-
-						Vector3D<float> out = ramp.RotateVector(rotated);
-
-						vel.X = static_cast<double>(out.X);
-						vel.Y = static_cast<double>(-out.Y);
-						vel.Z = static_cast<double>(out.Z);
-					};
-
-				BounceOffRamp(newCoord, newVel, this->Type->Elasticity);
+				ReflectVelocityOffRamp(newCoord, s.vel, this->Type->Elasticity);
 			}
 
-			//Debug::LogInfo("[B{:X} f{}]  BALL collision: hasOwner={} impact={} finalPosZ={:.1f}", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(), this->Owner != nullptr, impact, pos_.Z);
+			//Debug::LogInfo("[B{:X} f{}]  BALL collision: hasOwner={} isImpact={} finalPosZ={:.1f}", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(), this->Owner != nullptr, isImpact, pos.Z);
 
-			if (impact)
+			if (isImpact)
+				FlagImpact(s);
+
+			s.coord = VelocityClass::Vec3DToVel(pos).ToCoord();
+		};
+
+	auto StepBallistic = [this, pTypeExt, ApplyTrajectoryPosition, ProbeBallisticContact, RespondToBallisticContact]
+	(StepState& s)
+		{
+			VelocityClass& newVel = s.vel;
+
+			if (newVel.Length() < 8.0)
+				s.impact = ImpactType::Normal;
+
+			Vector3D<double> pos {
+				static_cast<double>(s.coord.X),
+				static_cast<double>(s.coord.Y),
+				static_cast<double>(s.coord.Z)
+			};
+
+			// Hook 0x4671B9 — ApplyGravity
+			const double gravity = pTypeExt->GetAdjustedGravity();
+			newVel.Z -= gravity;
+
+			//Debug::LogInfo("[B{:X} f{}]  BALL start pos=({:.1f},{:.1f},{:.1f}) vel=({:.3f},{:.3f},{:.3f}) gravity={:.3f} (Rules={} Floater={})", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(),
+			//	pos.X, pos.Y, pos.Z, newVel.X, newVel.Y, newVel.Z, gravity,
+			//	RulesClass::Instance->Gravity, this->Type->Floater);
+
+			const CoordStruct prevCoord = s.coord;
+
+			ApplyTrajectoryPosition(pos, newVel);
+
+			pos += (*reinterpret_cast<Vector3D<double>*>(&newVel));
+
+			CoordStruct newCoord = VelocityClass::Vec3DToVel(pos).ToCoord();
+			const BallisticContact contact = ProbeBallisticContact(pos, newCoord, prevCoord);
+
+			if (!contact.HasContact())
 			{
-				markType = 1;
-				destroyed = true;
+				s.coord = VelocityClass::Vec3DToVel(pos).ToCoord();
+				return;
 			}
 
-			_thisCoord = VelocityClass::Vec3DToVel(pos_).ToCoord();
-		}
+			RespondToBallisticContact(s, pos, contact, newCoord);
+		};
 
-		CheckBuildingCell(_thisCoord, newVel);
-	}
-	else
+	// ########################################################################
+	//  COLLISION CHECKS (Vertical + Ballistic only)  (0x4677D3)
+	//  target cell -> building footprint -> techno on cell -> in-map
+	// ########################################################################
+
+	// out-of-map -> Edge, otherwise store velocity and check slow + low
+	auto CommitFlightOrLeaveMap = [this, FlagImpact](StepState& s)
+		{
+			if (!MapClass::Instance->IsValid(s.coord))
+			{
+				//Debug::LogInfo("[B{:X} f{}]  CBC(b) coord outside map -> impact=Edge", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame());
+				s.impact = ImpactType::Edge;
+				s.forced = true;
+				s.coord = this->Location;
+				s.tag = "CBC-out-of-map";
+				return;
+			}
+
+			// Hook 0x467AB2 — Parabomb
+			if (!this->Type->Vertical && !this->HasParachute)
+				this->Velocity = s.vel;
+
+			//Debug::LogInfo("[B{:X} f{}]  CBC(b) stored Vel=({:.3f},{:.3f},{:.3f}) |Vel|={:.2f} height={}", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(),
+			//	this->Velocity.X, this->Velocity.Y, this->Velocity.Z,
+			//	this->Velocity.Length(), this->GetHeight());
+
+			if (this->Velocity.Length() < 10.0 && this->GetHeight() < 10)
+			{
+				//Debug::LogInfo("[B{:X} f{}]  CBC(b) IMPACT FLAGGED: slow + low", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame());
+				FlagImpact(s);
+			}
+
+			s.tag = "CBC-finish";
+		};
+
+	// (a) trajectory target check + target cell + building footprint. true => resolved
+	auto CollideWithTarget = [this, pExt, FlagImpact](StepState& s) -> bool
+		{
+			// Hook 0x4677D3 — TargetCoordCheck_Trajectories
+			bool skipBuildingCheck = false;
+
+			if (auto& pTraj = pExt->Trajectory)
+			{
+				switch (pTraj->OnAITargetCoordCheck(s.coord))
+				{
+				case TrajectoryCheckReturnType::SkipGameCheck: //0x4678F8
+				{
+					skipBuildingCheck = true;
+					break;
+				}
+				case TrajectoryCheckReturnType::SatisfyGameCheck: //0x467879
+				{
+					FlagImpact(s);
+					s.collided = true;
+					s.tag = "CBC-traj-satisfy";
+					return true;
+				}
+				case TrajectoryCheckReturnType::Detonate: //0x467E53
+				{
+					s.detonateNow = true;
+					s.tag = "CBC-traj-detonate";
+					return true;
+				}
+				default:
+					break;
+				}
+			}
+
+			if (skipBuildingCheck)
+				return false;
+
+			const CellStruct cellNow = CellClass::Coord2Cell(s.coord);
+			const CellStruct cellTarget = CellClass::Coord2Cell(this->TargetCoords);
+
+			const bool targetCellMatch = (cellNow.X == cellTarget.X)
+				&& (cellNow.Y == cellTarget.Y)
+				&& !this->Type->Vertical
+				&& this->GetHeight() < 2 * Unsorted::LevelHeight;
+
+			//Debug::LogInfo("[B{:X} f{}]  CBC(a) cellNow=({},{}) cellTarget=({},{}) height={} cap={} match={}", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(),
+			//	cellNow.X, cellNow.Y, cellTarget.X, cellTarget.Y,
+			//	this->GetHeight(), 2 * Unsorted::LevelHeight, targetCellMatch);
+
+			if (targetCellMatch)
+			{
+				FlagImpact(s);
+				s.collided = true;
+				s.tag = "CBC-target-cell";
+				return true;
+			}
+
+			auto pBldNow = MapClass::Instance->GetCellAt(cellNow)->GetBuilding();
+			auto pBldTarget = MapClass::Instance->GetCellAt(cellTarget)->GetBuilding();
+
+			const bool buildingFootprintHit = pBldNow
+				&& !this->Type->Vertical
+				&& pBldNow == pBldTarget
+				&& this->GetHeight() < 2 * Unsorted::LevelHeight;
+
+			if (!buildingFootprintHit)
+				return false;
+
+			FlagImpact(s);
+			s.collided = true;
+			s.tag = "CBC-building-footprint";
+			return true;
+		};
+
+	// (b) trajectory techno check + techno on cell. true => resolved
+	auto CollideWithTechno = [this, pExt, FlagImpact, CommitFlightOrLeaveMap](StepState& s) -> bool
+		{
+			auto pCellAtCoord = MapClass::Instance->GetCellAt(s.coord);
+			auto pTechnoOnCell = pCellAtCoord->FindTechnoNearestTo(Point2D::Empty, false, nullptr);
+
+			//Debug::LogInfo("[B{:X} f{}]  CBC(b) technoOnCell={:X}", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(), reinterpret_cast<std::uintptr_t>(pTechnoOnCell));
+
+			// Hook 0x467927 — trajectory techno check
+			if (auto& pTraj = pExt->Trajectory)
+			{
+				switch (pTraj->OnAITechnoCheck(pTechnoOnCell))
+				{
+				case TrajectoryCheckReturnType::SkipGameCheck: //0x467A2B
+				{
+					CommitFlightOrLeaveMap(s);
+					return true;
+				}
+				case TrajectoryCheckReturnType::SatisfyGameCheck://0x4679EB
+				{
+					FlagImpact(s);
+					if (!this->Type->Inaccurate)
+						s.coord = pTechnoOnCell->Location;
+					s.tag = "CBC-traj-techno-satisfy";
+					return true;
+				}
+				case TrajectoryCheckReturnType::Detonate://0x467E53
+				{
+					s.detonateNow = true;
+					s.tag = "CBC-traj-techno-detonate";
+					return true;
+				}
+				default:
+					break;
+				}
+			}
+
+			const auto pPayback = this->Owner;
+			const bool isPayback = pTechnoOnCell && pPayback && (pTechnoOnCell == pPayback);
+			const bool isAlly = pTechnoOnCell && pPayback && pPayback->Owner->IsAlliedWith(pTechnoOnCell);
+			const bool isNearby = pTechnoOnCell
+				&& (s.coord - pTechnoOnCell->Location).Length() < 128.0;
+
+			//Debug::LogInfo("[B{:X} f{}]  CBC(b) payback={} ally={} nearby={}", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(), isPayback, isAlly, isNearby);
+
+			if (isPayback || isAlly || !isNearby)
+				return false;
+
+			FlagImpact(s);
+
+			if (!this->Type->Inaccurate)
+				s.coord = pTechnoOnCell->Location;
+
+			s.tag = "CBC-techno-hit";
+			return true;
+		};
+
+	auto CollisionChecks = [CollideWithTarget, CollideWithTechno, CommitFlightOrLeaveMap](StepState& s)
+		{
+			if (CollideWithTarget(s))
+				return;
+
+			if (CollideWithTechno(s))
+				return;
+
+			CommitFlightOrLeaveMap(s);
+		};
+
+	auto GetMotionKind = [this]() -> MotionKind
+		{
+			if (this->Type->ROT > 0)
+				return MotionKind::Homing;
+
+			if (this->Type->Vertical)
+				return MotionKind::Vertical;
+
+			return MotionKind::Ballistic;
+		};
+
+	// ########################################################################
+	//  MAIN FLOW
+	// ########################################################################
+
+	// ---------- Phobos trajectory pre-pass --------------------------------------
+	if (TrajectoryRequestsDetonation())
 	{
 		//Debug::LogInfo("[B{:X} f{}]  END: early trajectory detonation", reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame());
-		ApplyNukeWarhead("early-trajectory", false, this->Location);
+		Detonate("early-trajectory", false, this->Location);
 		return;
 	}
-}
 
+	// ---------- Common prelude ----------------------------------------------------
+	if (UpdateInterceptState())
+		return;
+
+	UpdateParachuteFallRate();
+
+	const bool ownerChanged = UpdateOwnerAndBright();
+
+	if (PreExplodeRangeRemovesBullet())
+		return;
+
+	UpdateLaserTrails(ownerChanged);
+
+	if (HandlePendingImpactAnim())
+		return;
+
+	StepState s { this->Location, this->Velocity };
+
+	if (this->Type->Dropping && !this->IsFallingDown)
+		s.forced = true;
+
+	AdvanceFrameAnim();
+	SpawnTrailerAnim();
+
+	//Debug::LogInfo("[B{:X} f{}]  FRAME Location=({},{},{}) Vel=({:.3f},{:.3f},{:.3f}) |Vel|={:.2f} Speed={} height={} ROT={} Vertical={} Ranged={} Inviso={} Airburst={} VeryHigh={} Level={} CourseLock={} Dropping={}",
+	//	reinterpret_cast<std::uintptr_t>(this), Unsorted::CurrentFrame(),
+	//	CXYZ(this->Location), this->Velocity.X, this->Velocity.Y, this->Velocity.Z,
+	//	this->Velocity.Length(), this->Speed, this->GetHeight(),
+	//	this->Type->ROT, this->Type->Vertical, this->Type->Ranged, this->Type->Inviso,
+	//	this->Type->Airburst, this->Type->VeryHigh, this->Type->Level,
+	//	this->CourseLock, this->Type->Dropping);
+	//DebugLogTargetCoords("FRAME");
+
+	// ---------- Motion step ---------------------------------------------------------
+	switch (GetMotionKind())
+	{
+	case MotionKind::Homing:
+		StepHoming(s);
+		break;
+
+	case MotionKind::Vertical:
+		StepVertical(s);
+		CollisionChecks(s);
+		break;
+
+	case MotionKind::Ballistic:
+		StepBallistic(s);
+		CollisionChecks(s);
+		break;
+	}
+
+	// ---------- Tail ------------------------------------------------------------------
+	if (s.finished)
+		return;
+
+	if (s.detonateNow)
+	{
+		Detonate(s.tag, s.forced, s.coord);
+		return;
+	}
+
+	ResolveImpact(s);
+}
 #undef CXYZ
 
 //#pragma optimize("", on )

@@ -1953,6 +1953,17 @@ std::pair<double, double> SWTypeExtData::GetLaunchSiteRange(BuildingClass* pBuil
 	return this->GetNewSWType()->GetLaunchSiteRange(this, pBuilding);
 }
 
+bool FORCEDINLINE IsSWControlAllowed(SWTypeExtData* pExt , HouseClass* pHouse) {
+	if(pHouse->IsControlledByHuman())
+		return pExt->SW_AllowPlayer;
+	
+	if(pExt->SW_AllowAI->ValueCount <= 1)
+		return pExt->SW_AllowAI->at(0);
+
+	const auto diff = pHouse->GetAIDifficultyIndex();
+	return pExt->SW_AllowAI->at(diff);
+}
+
 bool SWTypeExtData::IsAvailable(HouseClass* pHouse, SuperClass* pSuper)
 {
 	const auto pThis = SWTypeExtContainer::Instance.Find(pSuper->Type);
@@ -1963,7 +1974,7 @@ bool SWTypeExtData::IsAvailable(HouseClass* pHouse, SuperClass* pSuper)
 	if (pThis->SW_Shots >= 0 && SuperExtData::GetLauchDataPtr(pSuper)->Count >= pThis->SW_Shots)
 		return false;
 
-	if (pHouse->IsControlledByHuman() ? (!pThis->SW_AllowPlayer) : (!pThis->SW_AllowAI))
+	if (!IsSWControlAllowed(pThis, pHouse))
 		return false;
 
 	if (!pThis->SW_Require.empty())

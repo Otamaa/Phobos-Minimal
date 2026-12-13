@@ -388,7 +388,7 @@ public:
 	Valueable<bool> SW_AutoFire { false };
 	Valueable<bool> SW_AutoFire_CheckAvail { false };
 	Valueable<bool> SW_AllowPlayer { true };
-	Valueable<bool> SW_AllowAI { true };
+	Valueable<PartialVector3D<bool>> SW_AllowAI { { true , true , true } };
 	Valueable<bool> SW_FireToShroud { true };
 	Valueable<bool> SW_UseAITargeting { false };
 	Valueable<bool> SW_AITargeting_PsyDom_SkipChecks { false };

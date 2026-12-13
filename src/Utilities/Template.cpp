@@ -366,6 +366,17 @@ bool detail::read<PartialVector3D<int>>(PartialVector3D<int>& value, INI_EX& par
 }
 
 template <>
+bool detail::read<PartialVector3D<bool>>(PartialVector3D<bool>& value, INI_EX& parser, const char* pSection, const char* pKey, bool allocate)
+{
+	value.ValueCount = parser.Read3BoolAndCount(pSection, pKey, (bool*)&value);
+
+	if (value.ValueCount > 0)
+		return true;
+
+	return false;
+}
+
+template <>
 bool detail::read<ReversePartialVector3D<int>>(ReversePartialVector3D<int>& value, INI_EX& parser, const char* pSection, const char* pKey, bool allocate)
 {
 	// ReversePartialVector3D has Z,Y,X memory layout, so we need to read into a temp buffer

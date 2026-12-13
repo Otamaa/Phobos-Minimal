@@ -73,6 +73,7 @@ public:
 	bool  ReadBool(const char* pSection, const char* pKey, bool* bBuffer);
 	bool Read2Bool(const char* pSection, const char* pKey, bool* bBuffer);
 	bool Read3Bool(const char* pSection, const char* pKey, bool* bBuffer);
+	size_t Read3BoolAndCount(const char* pSection, const char* pKey, bool *nBuffer);
 	bool ReadInteger(const char* pSection, const char* pKey, int* nBuffer);
 	bool Read2Integers(const char* pSection, const char* pKey, int* nBuffer);
 	bool Read2IntegerAndCount(const char* pSection, const char* pKey, int* nBuffer);

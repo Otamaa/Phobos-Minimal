@@ -325,6 +325,10 @@ public:
 		return Math::sqrt(this->pow());
 	}
 
+	OPTIONALINLINE double Magnitude() const {
+		return Math::sqrt(this->pow());
+	}
+
 	OPTIONALINLINE double DistanceFrom(const Vector3D<T>& that) const{
 		return (that - *this).Length();
 	}

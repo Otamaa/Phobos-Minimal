@@ -196,6 +196,9 @@ namespace detail
 	bool read<PartialVector2D<double>>(PartialVector2D<double>& value, INI_EX& parser, const char* pSection, const char* pKey, bool allocate);
 
 	template <>
+	bool read<PartialVector3D<bool>>(PartialVector3D<bool>& value, INI_EX& parser, const char* pSection, const char* pKey, bool allocate);
+
+	template <>
 	bool read<PartialVector3D<int>>(PartialVector3D<int>& value, INI_EX& parser, const char* pSection, const char* pKey, bool allocate);
 
 	template <>
