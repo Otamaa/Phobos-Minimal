@@ -19,6 +19,7 @@
 #include <New/Type/InsigniaTypeClass.h>
 #include <New/Type/SelectBoxTypeClass.h>
 #include <New/Type/BannerTypeClass.h>
+#include <New/Type/PixelFXTypeClass.h>
 
 #include <New/PhobosAttachedAffect/PhobosAttachEffectTypeClass.h>
 
@@ -68,7 +69,9 @@
 // everything just fall all over the places
 void FakeRulesClass::Initialize(CCINIClass* pINI)
 {
+	PixelFXTypeClass::AddDefaults();
 	CursorTypeClass::AddDefaults();
+	PixelFXTypeClass::LoadFromINIList(pINI);
 	CursorTypeClass::LoadFromINIList_New(pINI);
 	ColorTypeClass::LoadFromINIList_New(pINI);
 	SelectBoxTypeClass::AddDefaults();

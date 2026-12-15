@@ -246,6 +246,7 @@
     <ClCompile Include="src\New\TextBox\Types\TextBoxTypeClass.cpp" />
     <ClCompile Include="src\New\Type\ActionTypeClass.cpp" />
     <ClCompile Include="src\New\Type\HealthBarTypeClass.cpp" />
+    <ClCompile Include="src\New\Type\PixelFXTypeClass.cpp" />
     <ClCompile Include="src\New\Type\SelectBoxTypeClass.cpp" />
     <ClCompile Include="src\Commands\AutoBuilding.cpp" />
     <ClCompile Include="src\Commands\DetachFromTeam.cpp" />
@@ -780,6 +781,7 @@
     <ClInclude Include="src\New\SelectedButton\SelectedCameoClass.h" />
     <ClInclude Include="src\New\SelectedButton\SelectedColumnClass.h" />
     <ClInclude Include="src\New\SelectedButton\SelectedInfoClass.h" />
+    <ClInclude Include="src\New\Type\PixelFXTypeClass.h" />
     <ClInclude Include="src\New\UniqueButton\UniqueTechnoButtonClass.h" />
     <ClInclude Include="src\New\UniqueButton\UniqueTechnoColumnClass.h" />
     <ClInclude Include="src\Phobos.LuaSlots.h" />

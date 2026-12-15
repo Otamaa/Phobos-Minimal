@@ -712,6 +712,7 @@ void Phobos::InitAdminDebugMode()
 
 #include <New/Type/TheaterTypeClass.h>
 #include <New/Type/CursorTypeClass.h>
+#include <New/Type/PixelFXTypeClass.h>
 
 //https://opengrok.libreoffice.org/xref/core/vcl/win/app/salinst.cxx?r=c35f8114#868
 static std::string GetOsVersionQuick()
@@ -13040,6 +13041,7 @@ void Phobos::ExeRun()
 
 	TheaterTypeClass::AddDefaults();
 	CursorTypeClass::AddDefaults();
+	PixelFXTypeClass::AddDefaults();
 }
 
 //template<auto namespce , auto annotation>

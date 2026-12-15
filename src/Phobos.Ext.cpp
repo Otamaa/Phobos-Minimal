@@ -70,6 +70,7 @@
 #include <New/Type/BarTypeClass.h>
 #include <New/Type/InsigniaTypeClass.h>
 #include <New/Type/SelectBoxTypeClass.h>
+#include <New/Type/PixelFXTypeClass.h>
 //#include <New/Type/AttachmentTypeClass.h>
 
 #include <New/ChoiceBox/Entities/Derived/ScreenChoiceBoxClass.h>
@@ -352,6 +353,7 @@ unsigned Phobos::GetVersionNumber() {
 		AddTypeOf(Color)
 		AddTypeOf(Crate)
 		AddTypeOf(Cursor)
+		AddTypeOf(PixelFX)
 		AddTypeOf(DigitalDisplay)
 		AddTypeOf(HealthBar)
 		AddTypeOf(Hover)
@@ -452,6 +454,7 @@ void Phobos::ClearAll()
 	CLEAR_TYPE_CLASS(Bar);
 	CLEAR_TYPE_CLASS(Color);
 	CLEAR_TYPE_CLASS(Cursor);
+	CLEAR_TYPE_CLASS(PixelFX);
 	CLEAR_TYPE_CLASS(DigitalDisplay);
 	CLEAR_CLASS(GenericPrerequisite);
 	CLEAR_TYPE_CLASS(HealthBar);
