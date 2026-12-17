@@ -2359,6 +2359,8 @@ struct ScratchTest
 	struct InactiveTag {}; // set while not in the logic list: systems skip
 #pragma endregion
 
+#pragma region EntityRegistry
+
 	// ═════════════════════════════════════════════
 	// Registry: stable pools + entt hybrid, logic list, frame CRC, save/load, ghosts
 	//
@@ -3547,6 +3549,10 @@ struct ScratchTest
 		std::map<entt::id_type, RebuildFn> rebuildHooks { };
 #pragma endregion
 	};
+
+#pragma endregion
+
+#pragma region Test
 
 	// ═════════════════════════════════════════════
 	// Test helpers
@@ -12051,6 +12057,7 @@ struct ScratchTest
 		LOG("Result: %s (%d failures)\n", Failures ? "FAILED" : "ALL PASSED", Failures);
 		return Failures ? 1 : 0;
 	}
+#pragma endregion
 };
 
 BOOL APIENTRY DllMain(HANDLE hInstance, DWORD  ul_reason_for_call, LPVOID lpReserved)

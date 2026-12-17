@@ -3665,15 +3665,14 @@ void FakeBuildingClass::_InfiltratedBy(HouseClass* Enterer)
 		}
 
 		{
-			int bounty = 0;
+			int const amount = pTypeExt->SpyEffect_StolenMoneyAmount;
+			float const percentage = pTypeExt->SpyEffect_StolenMoneyPercentage;
+			int bounty = amount;
 			int available = this->Owner->Available_Money();
-			if (pTypeExt->SpyEffect_StolenMoneyAmount > 0)
-			{
-				bounty = pTypeExt->SpyEffect_StolenMoneyAmount;
-			}
-			else if (pTypeExt->SpyEffect_StolenMoneyPercentage > 0.0f)
-			{
-				bounty = int(available * pTypeExt->SpyEffect_StolenMoneyPercentage);
+
+			if (percentage > 0.0f) {
+				int const share = static_cast<int>(available * percentage);
+				bounty = amount > 0 ? std::min(share, amount) : share;
 			}
 
 			if (bounty > 0)
