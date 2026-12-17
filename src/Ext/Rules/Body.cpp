@@ -292,6 +292,7 @@ void FakeRulesClass::LoadAfterTypeData(CCINIClass* pINI)
 	this->VeteranCritChance.Read(exINI, GameStrings::General(), "VeteranCritChance");
 	this->DisableProductionDuringBuildup.Read(exINI, GameStrings::General(), "DisableProductionDuringBuildup");
 
+	this->Passengers_KeepPlanningNode.Read(exINI, GameStrings::General(), "Passengers.KeepPlanningNode");
 }
 
 #include <Ext/SWType/NewSuperWeaponType/SWTypeHandler.h>
@@ -1413,6 +1414,7 @@ void FakeRulesClass::Serialize(T& Stm)
 		.Process(this->RevealHouses)
 		.Process(this->Survivors_ReplaceTagTo)
 		.Process(this->DefaultFirestormExplosionSystem)
+		.Process(this->Passengers_KeepPlanningNode)
 	;
 }
 

@@ -173,6 +173,9 @@ public:
 	Nullable<double> BallisticScatter_Chance {};
 
 	Nullable<bool> MissileKeepTargetCoord {};
+
+	bool HasFallingTrajectory; // Projectile is of type that drops down vertically instead of homing or otherwise traveling towards possible target.
+
 #pragma endregion
 
 public:

@@ -169,10 +169,13 @@ static FORCEDINLINE void DoEnterNow(UnitClass* pTransport, FootClass* pPassenger
 	pPassenger->OnBridge = false; // Don't swap order casually, important
 	pPassenger->NextObject = nullptr; // Don't swap order casually, very important
 
-	const auto pPlanningToken = pPassenger->PlanningToken;
+	if (FakeRulesClass::Instance->Passengers_KeepPlanningNode) // will be reset in TechnoClass_EnterTransport if it's set to false
+	{
+		const auto pPlanningToken = pPassenger->PlanningToken;
 
-	if (pPlanningToken && pPlanningToken->PlanningNodes.Count > 0)
-		pPassenger->SetDestination(nullptr, true); // Added, to prevent passengers from return to board position when survive
+		if (!pPlanningToken || pPlanningToken->PlanningNodes.Count <= 0)
+			pPassenger->SetDestination(nullptr, true); // Added, to prevent passengers from return to board position when survive
+	}
 
 	//pPassenger->SetDestination(nullptr, true); // Added, to prevent passengers from return to board position when survive
 	pPassenger->QueueUpToEnter = nullptr; // Added, to prevent passengers from wanting to get on after getting off

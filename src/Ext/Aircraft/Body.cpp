@@ -2163,6 +2163,19 @@ DEFINE_FUNCTION_JUMP(VTABLE, 0x7E2670, FakeAircraftClass::_FireAt);
 
 void FakeAircraftClass::_SetTarget(AbstractClass* pTarget)
 {
+	auto pExt = this->_GetExtData();
+
+	if (pTarget && this->IsLocked)
+	{
+		const int weaponIndex = pExt->CurrentAircraftWeaponIndex;
+		auto const pWeapon = this->GetWeapon(weaponIndex)->WeaponType;
+		auto const pWeaponExt = WeaponTypeExtContainer::Instance.Find(pWeapon);
+
+		// Reset strafing run if assigned target out of range if range check is enabled..
+		if (pWeaponExt->Strafing_CheckRange.Get(!BulletTypeExtContainer::Instance.Find(pWeapon->Projectile)->HasFallingTrajectory) && !pThis->IsCloseEnough(pTarget, weaponIndex))
+			pThis->MissionStatus = (int)AirAttackStatus::FlyToPosition;
+	}
+
 	this->TechnoClass::SetTarget(pTarget);
 	AircraftExtContainer::Instance.Find(this)->CurrentAircraftWeaponIndex = -1;
 }

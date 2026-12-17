@@ -240,6 +240,7 @@ bool BulletTypeExtData::LoadFromINI(CCINIClass* pINI, bool parseFailAddr)
 		this->BallisticScatter_Chance.Read(exINI, pSection, "BallisticScatter.Chance");
 
 		this->MissileKeepTargetCoord.Read(exINI, pSection, "MissileKeepTargetCoord");
+		this->HasFallingTrajectory = this->Parachuted || pThis->Vertical || (pThis->ROT == 0 && !pThis->Arcing && !pThis->Inviso);
 	}
 
 	if (pArtInI && pArtInI->GetSection(pArtSection)){
@@ -358,6 +359,7 @@ void BulletTypeExtData::Serialize(T& Stm)
 		.Process(this->BallisticScatter_Chance)
 
 		.Process(this->MissileKeepTargetCoord)
+		.Process(this->HasFallingTrajectory)
 		;
 
 	PhobosTrajectoryType::ProcessFromStream(Stm, this->TrajectoryType);

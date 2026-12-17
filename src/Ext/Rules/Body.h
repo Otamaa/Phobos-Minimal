@@ -908,6 +908,8 @@ public:
 
 	Valueable<AffectedSurvivor> Survivors_ReplaceTagTo { AffectedSurvivor::Crew };
 	Valueable<ParticleSystemTypeClass*> DefaultFirestormExplosionSystem { nullptr };
+
+	Valueable<bool> Passengers_KeepPlanningNode { };
 #pragma endregion
 
 public:

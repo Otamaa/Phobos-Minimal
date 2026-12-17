@@ -115,6 +115,7 @@ bool WeaponTypeExtData::LoadFromINI(CCINIClass* pINI, bool parseFailAddr)
 	this->Strafing_SimulateBurst.Read(exINI, pSection, "Strafing.SimulateBurst");
 	this->Strafing_UseAmmoPerShot.Read(exINI, pSection, "Strafing.UseAmmoPerShot");
 	this->Strafing_EndDelay.Read(exINI, pSection, "Strafing.EndDelay");
+	this->Strafing_CheckRange.Read(exINI, pSection, "Strafing.CheckRange");
 	this->Strafing_TargetCell.Read(exINI, pSection, "Strafing.TargetCell");
 
 	this->CanTarget.Read(exINI, pSection, "CanTarget");
@@ -535,6 +536,7 @@ void WeaponTypeExtData::Serialize(T& Stm)
 		.Process(this->Strafing_SimulateBurst)
 		.Process(this->Strafing_UseAmmoPerShot)
 		.Process(this->Strafing_EndDelay)
+		.Process(this->Strafing_CheckRange)
 		.Process(this->Strafing_TargetCell)
 		.Process(this->CanTarget)
 		.Process(this->CanTargetHouses)

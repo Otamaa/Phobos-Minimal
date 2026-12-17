@@ -39,6 +39,7 @@ public:
 	Nullable<bool> Strafing {};
 	Nullable<bool> Strafing_UseAmmoPerShot { };
 	Nullable<int> Strafing_EndDelay {};
+	Nullable<bool> Strafing_CheckRange { };
 	Nullable<bool> Strafing_TargetCell { };
 
 	Valueable<AffectedTarget> CanTarget { AffectedTarget::All };
