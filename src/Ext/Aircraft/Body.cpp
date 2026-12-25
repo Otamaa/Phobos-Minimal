@@ -2172,8 +2172,9 @@ void FakeAircraftClass::_SetTarget(AbstractClass* pTarget)
 		auto const pWeaponExt = WeaponTypeExtContainer::Instance.Find(pWeapon);
 
 		// Reset strafing run if assigned target out of range if range check is enabled..
-		if (pWeaponExt->Strafing_CheckRange.Get(!BulletTypeExtContainer::Instance.Find(pWeapon->Projectile)->HasFallingTrajectory) && !pThis->IsCloseEnough(pTarget, weaponIndex))
-			pThis->MissionStatus = (int)AirAttackStatus::FlyToPosition;
+		if (pWeaponExt->Strafing_CheckRange.Get(!BulletTypeExtContainer::Instance.Find(pWeapon->Projectile)->HasFallingTrajectory)
+			&& !this->IsCloseEnough(pTarget, weaponIndex))
+			this->MissionStatus = (int)AirAttackStatus::FlyToPosition;
 	}
 
 	this->TechnoClass::SetTarget(pTarget);
